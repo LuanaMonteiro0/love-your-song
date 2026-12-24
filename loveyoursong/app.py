@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import os
 import sys
+from collections.abc import Iterable
+
+SERVER_NAME = "LoveYourSong.Open.v1"
 
 
 def _set_windows_app_id() -> None:
@@ -15,6 +20,29 @@ def _set_windows_app_id() -> None:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LoveYourSong.Player.1")
     except Exception:
         pass
+
+
+def parse_open_paths(args: Iterable[str]) -> list[str]:
+    """Extrai arquivos/pastas existentes dos argumentos (ignora opções do Qt)."""
+    paths: list[str] = []
+    seen: set[str] = set()
+    for raw in args or []:
+        if raw is None:
+            continue
+        text = str(raw).strip()
+        if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+            text = text[1:-1]
+        if not text or text.startswith("-"):
+            continue
+        candidate = os.path.normpath(os.path.abspath(os.path.expanduser(text)))
+        if not os.path.exists(candidate):
+            continue
+        key = os.path.normcase(candidate)
+        if key in seen:
+            continue
+        seen.add(key)
+        paths.append(candidate)
+    return paths
 
 
 def create_app(argv: list[str] | None = None):
@@ -54,14 +82,105 @@ def _center_on_screen(window) -> None:
     window.move(frame.topLeft())
 
 
+def _send_open_request(paths: list[str]) -> bool:
+    """Se já houver uma instância aberta, envia os caminhos para ela e retorna True."""
+    try:
+        from PySide6.QtNetwork import QLocalSocket
+    except Exception:
+        return False
+    socket = QLocalSocket()
+    socket.connectToServer(SERVER_NAME)
+    if not socket.waitForConnected(350):
+        return False
+    try:
+        payload = json.dumps(list(paths), ensure_ascii=False).encode("utf-8")
+        socket.write(payload)
+        socket.flush()
+        socket.waitForBytesWritten(1000)
+        socket.disconnectFromServer()
+    except Exception:
+        pass
+    return True
+
+
+class _OpenRequestServer:
+    """Escuta pedidos de "Abrir com" de outras instâncias do app."""
+
+    def __init__(self, window) -> None:
+        from PySide6.QtNetwork import QLocalServer
+
+        self._window = window
+        self._buffers: dict[int, bytearray] = {}
+        self._server = QLocalServer(window)
+        self._server.newConnection.connect(self._accept_connections)
+        try:
+            QLocalServer.removeServer(SERVER_NAME)
+            self._server.listen(SERVER_NAME)
+        except Exception:
+            pass
+
+    def _accept_connections(self) -> None:
+        while self._server.hasPendingConnections():
+            socket = self._server.nextPendingConnection()
+            if socket is None:
+                continue
+            key = id(socket)
+            self._buffers[key] = bytearray()
+            socket.readyRead.connect(lambda s=socket, k=key: self._read(s, k))
+            socket.disconnected.connect(lambda s=socket, k=key: self._finish(s, k))
+            if socket.bytesAvailable():
+                self._read(socket, key)
+
+    def _read(self, socket, key: int) -> None:
+        try:
+            data = bytes(socket.readAll())
+        except RuntimeError:
+            return
+        buffer = self._buffers.get(key)
+        if buffer is not None:
+            buffer.extend(data)
+
+    def _finish(self, socket, key: int) -> None:
+        buffer = self._buffers.pop(key, bytearray())
+        try:
+            if socket.bytesAvailable():
+                buffer.extend(bytes(socket.readAll()))
+        except RuntimeError:
+            pass
+        socket.deleteLater()
+        paths: list[str] = []
+        try:
+            payload = json.loads(bytes(buffer).decode("utf-8")) if buffer else []
+            if isinstance(payload, dict):
+                payload = payload.get("paths", [])
+            if isinstance(payload, list):
+                paths = [str(item) for item in payload if isinstance(item, str)]
+        except (UnicodeDecodeError, ValueError):
+            paths = []
+        try:
+            self._window.handle_open_request(paths)
+        except Exception:
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
     _set_windows_app_id()
-    app = create_app(argv)
+    raw = list(sys.argv if argv is None else argv)
+    program = raw[0] if raw else "Love Your Song"
+    open_paths = parse_open_paths(raw[1:])
+    app = create_app([program])
+
+    if _send_open_request(open_paths):
+        return 0
+
     from .core.store import Store
     from .ui.main_window import MainWindow
 
     store = Store()
-    window = MainWindow(store)
+    window = MainWindow(store, open_paths=open_paths)
+    open_server = _OpenRequestServer(window)
     window.show()
     _center_on_screen(window)
-    return int(app.exec())
+    event_loop_result = int(app.exec())
+    del open_server
+    return event_loop_result

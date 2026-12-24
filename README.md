@@ -8,6 +8,7 @@ Player de música **local e offline** para ouvir suas próprias músicas com car
 
 - **Toca a sua música:** play/pausa, anterior/próxima, barra de progresso, volume com mudo, modo aleatório e repetição (desligada, fila inteira ou uma música).
 - **Biblioteca organizada:** adicione suas pastas de músicas (ou arraste-as para a janela), pesquise por título, artista ou álbum (ignorando acentos e maiúsculas), filtre por **Com letra / Sem letra / Favoritas** e por pasta.
+- **Abrir com:** abra uma música direto do Explorer (ou por linha de comando), toque na hora e navegue com anterior/próxima entre todas as músicas da mesma pasta; abra uma pasta e ela entra como atalho na barra lateral.
 - **Favoritas:** marque suas músicas preferidas pela lista, pela barra do player, pela tela "Tocando agora" ou pelo teclado.
 - **Letras `.lrc` sincronizadas:** encontra automaticamente o `.lrc` que está ao lado do áudio, permite associar manualmente qualquer outro arquivo e destaca o verso atual com rolagem suave.
 - **Karaokê:** em arquivos com marcação de palavra (LRC aprimorado), a linha atual é preenchida progressivamente conforme a música.
@@ -33,6 +34,7 @@ Dê dois cliques em **`instalar.bat`** na pasta `love-your-song/`.
 - Se o Python 3.10+ não estiver instalado, o instalador tenta instalá-lo pelo `winget` ou pelo instalador oficial do Python 3.12 (sem exigir administrador).
 - Cria/reaproveita o `.venv`, instala PySide6, mutagen e PyInstaller, e gera `dist\Love Your Song.exe`.
 - Copia o executável para `%LOCALAPPDATA%\Programs\Love Your Song\Love Your Song.exe` e cria os atalhos **Love Your Song** na Área de Trabalho e no Menu Iniciar.
+- Registra o app no menu **Abrir com** do Windows e no menu de contexto de músicas e pastas (só para o seu usuário, sem pedir administrador).
 - Se o Love Your Song estiver aberto durante uma atualização, o instalador fecha o app para substituir o executável.
 
 É preciso ter internet apenas na primeira vez (para baixar dependências). O app em si funciona sem conexão.
@@ -73,6 +75,25 @@ Também funciona com `python love_your_song.py` ou dando dois cliques em `inicia
 5. Clique com o **botão direito** em qualquer música para: **Tocar agora**, **Favoritar / Remover das favoritas**, **Associar letra .lrc…**, **Desvincular letra** (quando há vínculo manual) e **Abrir pasta**.
 6. Para remover uma pasta da biblioteca, clique com o botão direito nela na barra lateral e escolha **Remover pasta da biblioteca**. **Nenhum arquivo do seu computador é apagado** — a pasta só deixa de ser exibida.
 7. A **última música ouvida** é lembrada: ao abrir o app, ela já fica preparada no player (sem começar a tocar) com a letra carregada.
+
+### Abrir com (Explorer e linha de comando)
+
+Depois de rodar o instalador (`instalar.bat`), o Love Your Song fica registrado para o seu usuário do Windows:
+
+- **Arquivo de música:** clique com o botão direito em um `.mp3`, `.flac`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.aac` ou `.wma` e escolha **Abrir com → Love Your Song** (ou **Abrir com Love Your Song** no menu de contexto). O app abre já tocando a música na tela "Tocando agora".
+- **Músicas da mesma pasta:** o app reconhece automaticamente todos os arquivos de áudio que estão **na mesma pasta** do arquivo aberto e monta a fila com eles, em ordem natural por título. Use **anterior/próxima** (ou `Ctrl+←` / `Ctrl+→`) para passear pelas outras músicas da pasta. Letras `.lrc` ao lado de cada áudio e capas da pasta continuam funcionando, mesmo que a pasta não esteja na biblioteca. Subpastas não entram nessa fila.
+- **Pasta:** clique com o botão direito em uma pasta e escolha **Abrir com Love Your Song**. Se ela ainda não estiver na biblioteca, é adicionada e passa a aparecer como entrada na barra lateral (**Pastas**), já selecionada; se já estiver, o app só seleciona o atalho existente, sem duplicar.
+- **Aplicativo padrão (opcional):** o app também aparece em **Configurações → Aplicativos → Aplicativos padrão** do Windows; se quiser, escolha o Love Your Song como padrão dos formatos suportados. O instalador não força a troca das associações que você já usa.
+- **Linha de comando:** funciona com o executável ou com o código-fonte, aceitando arquivos e pastas (inclusive vários caminhos):
+
+  ```powershell
+  & ".\dist\Love Your Song.exe" "C:\Musicas\Album\01 - Faixa.mp3"
+  & ".\dist\Love Your Song.exe" "C:\Musicas\Album"
+  .\.venv\Scripts\python.exe -m loveyoursong "C:\Musicas\Album\01 - Faixa.mp3"
+  ```
+
+- **Uma janela só:** se o Love Your Song já estiver aberto, abrir outra música ou pasta pelo Explorer/linha de comando reaproveita a janela existente (trazendo-a para a frente) em vez de abrir uma segunda instância.
+- **Desfazer o registro** (sem apagar nada): `powershell -ExecutionPolicy Bypass -File scripts\register_associations.ps1 -Remove`. Para registrar de novo sem reinstalar: `powershell -ExecutionPolicy Bypass -File scripts\register_associations.ps1`.
 
 ### Tocando música
 
@@ -136,7 +157,7 @@ Os atalhos valem quando o foco não está no campo de busca:
 
 ## Testes
 
-O projeto tem **53 testes automatizados** (núcleo, biblioteca, armazenamento, fila, letras `.lrc` e interface com player simulado):
+O projeto tem **59 testes automatizados** (núcleo, biblioteca, armazenamento, fila, letras `.lrc` e interface com player simulado):
 
 ```powershell
 cd love-your-song
@@ -189,7 +210,8 @@ love-your-song/
 ├─ scripts/
 │  ├─ make_icon.py          # gera assets/icon.ico e assets/icon.png
 │  ├─ build.ps1             # empacota com PyInstaller no Windows
-│  └─ install_windows.ps1   # instalador do Windows (usado por instalar.bat)
+│  ├─ install_windows.ps1   # instalador do Windows (usado por instalar.bat)
+│  └─ register_associations.ps1  # registra "Abrir com" / atalhos de pasta no Windows
 ├─ docs/screenshots/        # capturas de tela usadas neste README
 ├─ assets/                  # ícones do app
 ├─ instalar.bat             # instalador de um clique (Windows 10/11)

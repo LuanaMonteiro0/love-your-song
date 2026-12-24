@@ -133,7 +133,12 @@ def qapp():
 def make_window(qapp, tmp_path):
     created: list[MainWindow] = []
 
-    def factory(folder: str | Path | None = None, *, last_track: str | Path | None = None):
+    def factory(
+        folder: str | Path | None = None,
+        *,
+        last_track: str | Path | None = None,
+        open_paths: list[str | Path] | None = None,
+    ):
         index = len(created)
         store = Store(tmp_path / f"data{index}" / "store.json")
         if folder is not None:
@@ -141,7 +146,7 @@ def make_window(qapp, tmp_path):
         if last_track is not None:
             store.last_track = str(last_track)
         player = FakePlayer()
-        window = MainWindow(store, player=player, autostart=False)
+        window = MainWindow(store, player=player, autostart=False, open_paths=open_paths)
         window.show()
         qapp.processEvents()
         created.append(window)
@@ -927,3 +932,187 @@ def test_close_saves_store(qapp, tmp_path, library):
     assert reloaded.lyrics_offset(files[1]) == 500
     assert reloaded.is_favorite(files[1])
     assert normalize_key(files[1]) in reloaded.scan_cache
+
+
+# ------------------------------------------------------------- abrir com
+def test_parse_open_paths_accepts_files_folders_quotes_and_ignores_flags(tmp_path):
+    from loveyoursong.app import parse_open_paths
+
+    folder = tmp_path / "Pasta Música"
+    folder.mkdir()
+    audio = folder / "Faixa 1.mp3"
+    audio.write_bytes(b"")
+    missing = tmp_path / "nao existe.mp3"
+
+    parsed = parse_open_paths(
+        ["--style", "fusion", str(audio), f'"{folder}"', str(missing), str(audio)]
+    )
+    assert parsed == [absolute_path(audio), absolute_path(folder)]
+
+
+def test_open_folder_registers_selects_and_does_not_duplicate(qapp, make_window, tmp_path, library):
+    folder, files = library
+    nested = folder / "subpasta"
+    nested.mkdir()
+    write_mp3_with_tags(nested / "Extra.mp3", title="Extra", artist="Outro Artista")
+    window, store, player = make_window()
+
+    window.handle_open_paths([str(folder)])
+    assert store.folders == [absolute_path(folder)]
+    assert window._pending_folder == absolute_path(folder)
+    run_scan(qapp, window)
+
+    assert {t.title for t in window.tracks} == {"Alfa", "Beta", "Gama", "Extra"}
+    assert window.library_page.current_folder_filter() == absolute_path(folder)
+    assert window.sidebar.current_nav() == "library_folder"
+    assert window.sidebar._active_folder == absolute_path(folder)
+    assert window.library_page._folder_chip.isHidden() is False
+    assert {(f, c) for f, c in window.sidebar._folders} == {(absolute_path(folder), 4)}
+    # A pasta aparece como atalho lateral; os arquivos continuam no disco.
+    assert [(Path(f).name, c) for f, c in window.sidebar._folders] == [(folder.name, 4)]
+    assert all(Path(p).is_file() for p in files)
+
+    # Abrir de novo não duplica nem refaz a varredura: só seleciona a pasta.
+    window.handle_open_paths([str(folder)])
+    assert store.folders == [absolute_path(folder)]
+    assert window._scan_thread is None
+    assert window.library_page.visible_count() == 4
+
+    # Abrir uma subpasta de uma pasta já cadastrada seleciona a entrada existente.
+    window.handle_open_paths([str(nested)])
+    assert store.folders == [absolute_path(folder)]
+    assert window.library_page.current_folder_filter() == absolute_path(folder)
+    assert window.sidebar._active_folder == absolute_path(folder)
+    # Pasta inexistente avisa sem alterar a biblioteca.
+    window.handle_open_paths([str(tmp_path / "nao_existe")])
+    assert window._toast._kind == "error"
+    assert store.folders == [absolute_path(folder)]
+
+
+def test_open_audio_file_queues_siblings_and_navigates(make_window, library):
+    folder, files = library
+    window, store, player = make_window()
+    alpha, beta, gamma = files
+    (folder / "capa.jpg").write_bytes(b"nao e audio")
+    nested = folder / "subpasta"
+    nested.mkdir()
+    write_mp3_with_tags(nested / "04 - Delta.mp3", title="Delta", artist="Outro")
+
+    window.handle_open_paths([str(beta)])
+
+    # Abrir um arquivo não adiciona a pasta à biblioteca nem toca as subpastas.
+    assert store.folders == []
+    assert [Path(p).name for p in window.queue.items] == [
+        "01 - Alfa.mp3",
+        "02 - Beta.mp3",
+        "03 - Gama.mp3",
+    ]
+    assert window.queue.current_index == 1
+    assert window.queue.current == absolute_path(beta)
+    assert window.current_track is not None and window.current_track.title == "Beta"
+    assert player.loaded == absolute_path(beta)
+    assert window.is_playing()
+    assert window._stack.currentWidget() is window.now_page
+    assert window.sidebar.current_nav() == "now_playing"
+    # Letra ao lado do arquivo aberto veio junto; as irmãs também foram reconhecidas.
+    assert window.current_lyrics() is not None and window.current_lyrics().synced
+    assert window.bar._lyrics_button.text() == "  Letra LRC"
+    assert normalize_key(beta) in window.lrc_states
+    assert normalize_key(gamma) in window.lrc_states
+    assert {t.title for t in window.tracks} == {"Alfa", "Beta", "Gama"}
+    assert window.library_page.visible_count() == 3
+
+    # Navegar para os lados dentro da fila da pasta.
+    window.next_track(manual=True)
+    assert window.current_track.title == "Gama"
+    assert player.loaded == absolute_path(gamma)
+    assert window.is_playing()
+    window.previous_track()
+    assert window.current_track.title == "Beta"
+    window.previous_track()
+    assert window.current_track.title == "Alfa"
+    assert player.loaded == absolute_path(alpha)
+    assert window.is_playing()
+
+
+def test_open_audio_file_keeps_queue_after_library_scan(qapp, make_window, tmp_path, library):
+    folder, files = library
+    outside = tmp_path / "fora"
+    outside.mkdir()
+    first = write_mp3_with_tags(outside / "01 - Um.mp3", title="Um", artist="Artista Fora")
+    second = write_mp3_with_tags(outside / "02 - Vinte.mp3", title="Vinte", artist="Artista Fora")
+    window, store, player = make_window(folder)
+
+    window.handle_open_paths([str(first)])
+    assert window.current_track.title == "Um"
+    assert [Path(p).name for p in window.queue.items] == ["01 - Um.mp3", "02 - Vinte.mp3"]
+    assert window.is_playing()
+
+    # A varredura da biblioteca termina depois e não pode derrubar a fila aberta.
+    run_scan(qapp, window)
+    assert window.current_track is not None and window.current_track.title == "Um"
+    assert window.is_playing()
+    assert len(window.tracks) == 5
+    assert {t.title for t in window.tracks} == {"Alfa", "Beta", "Gama", "Um", "Vinte"}
+
+    window.next_track(manual=True)
+    assert window.current_track.title == "Vinte"
+    assert player.loaded == absolute_path(second)
+    assert window.is_playing()
+    window.previous_track()
+    assert window.current_track.title == "Um"
+
+
+def test_startup_processes_open_paths(qapp, make_window, library):
+    folder, files = library
+
+    # Pasta aberta na inicialização: entra na biblioteca, na barra lateral e é selecionada.
+    window, store, player = make_window(open_paths=[folder])
+    window._startup()
+    run_scan(qapp, window)
+    assert store.folders == [absolute_path(folder)]
+    assert len(window.tracks) == 3
+    assert window.library_page.current_folder_filter() == absolute_path(folder)
+    assert window.sidebar._active_folder == absolute_path(folder)
+    assert window.current_track is None and not window.is_playing()
+
+    # Arquivo aberto na inicialização: toca na hora e abre "Tocando agora".
+    window2, store2, player2 = make_window(open_paths=[files[2]])
+    window2._startup()
+    assert store2.folders == []
+    assert window2.current_track is not None and window2.current_track.title == "Gama"
+    assert window2.is_playing()
+    assert window2._stack.currentWidget() is window2.now_page
+    assert [Path(p).name for p in window2.queue.items] == [
+        "01 - Alfa.mp3",
+        "02 - Beta.mp3",
+        "03 - Gama.mp3",
+    ]
+    assert window2.queue.current_index == 2
+
+
+def test_handle_open_paths_invalid_and_unsupported(make_window, tmp_path):
+    window, store, player = make_window()
+
+    window.handle_open_paths([str(tmp_path / "sumiu.mp3")])
+    assert window.current_track is None
+    assert not window.is_playing()
+    assert "não encontrado" in window._toast._text
+    assert window._toast._kind == "error"
+
+    text_file = tmp_path / "nota.txt"
+    text_file.write_text("olá", encoding="utf-8")
+    window.handle_open_paths([str(text_file)])
+    assert window.current_track is None
+    assert "não suportado" in window._toast._text
+    assert window._toast._kind == "error"
+    assert store.folders == []
+
+    # Caminho entre aspas (como alguns atalhos antigos entregam) também funciona.
+    folder = tmp_path / "com espacos"
+    folder.mkdir()
+    audio = write_mp3_with_tags(folder / "Única.mp3", title="Única")
+    window.handle_open_paths([f'"{audio}"'])
+    assert window.current_track is not None and window.current_track.title == "Única"
+    assert window.is_playing()
+    assert [Path(p).name for p in window.queue.items] == ["Única.mp3"]

@@ -168,7 +168,7 @@ if (-not (Test-Path -LiteralPath $built)) {
     throw "O executavel nao foi encontrado em dist\Love Your Song.exe."
 }
 
-Write-Host "[5/5] Instalando e criando os atalhos..."
+Write-Host "[5/5] Instalando, criando os atalhos e registrando o Abrir com..."
 $installDir = Join-Path $env:LOCALAPPDATA "Programs\Love Your Song"
 $installedExe = Join-Path $installDir "Love Your Song.exe"
 New-Item -ItemType Directory -Path $installDir -Force | Out-Null
@@ -210,6 +210,15 @@ function New-LoveSongShortcut {
 $desktopShortcut = New-LoveSongShortcut -Folder ([Environment]::GetFolderPath("Desktop")) -FileName "Love Your Song.lnk"
 $menuShortcut = New-LoveSongShortcut -Folder ([Environment]::GetFolderPath("Programs")) -FileName "Love Your Song.lnk"
 
+$registerScript = Join-Path $root "scripts\register_associations.ps1"
+if (Test-Path -LiteralPath $registerScript) {
+    try {
+        & $registerScript -Exe $installedExe
+    } catch {
+        Write-Host "      aviso: nao foi possivel registrar o 'Abrir com': $($_.Exception.Message)" -ForegroundColor DarkYellow
+    }
+}
+
 Write-Host ""
 Write-Host "============================================================"
 Write-Host "  Instalacao concluida!" -ForegroundColor Green
@@ -223,4 +232,5 @@ if ($menuShortcut) {
 }
 Write-Host ""
 Write-Host "Abra o Love Your Song pelo icone na Area de Trabalho." -ForegroundColor Cyan
+Write-Host "Ou clique com o botao direito em uma musica/pasta e escolha 'Abrir com Love Your Song'." -ForegroundColor Cyan
 Write-Host ""

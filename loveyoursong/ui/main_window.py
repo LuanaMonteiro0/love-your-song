@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterable
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QTimer, QUrl, Qt
@@ -22,6 +23,7 @@ from ..core.library import Track, is_supported_audio, read_track
 from ..core.lrc import Lyrics, find_sidecar_lrc, load_lyrics, looks_like_lrc
 from ..core.queue import PlayQueue
 from ..core.store import REPEAT_MODES, Store, absolute_path, normalize_key
+from ..core.util import natural_key
 from . import icons, theme
 from .audio import AudioPlayer
 from .cover import CoverProvider
@@ -54,6 +56,7 @@ class MainWindow(QMainWindow):
         player=None,
         provider: CoverProvider | None = None,
         autostart: bool = True,
+        open_paths: Iterable[str | Path] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -79,6 +82,8 @@ class MainWindow(QMainWindow):
         self._syncing = False
         self._scan_thread: LibraryScanThread | None = None
         self._pending_folder = ""
+        self._external_tracks: dict[str, Track] = {}
+        self._pending_open_paths: list[str] = [str(path) for path in (open_paths or []) if str(path)]
         self._title_bar_applied = False
         self._last_lrc_dir = ""
 
@@ -249,7 +254,15 @@ class MainWindow(QMainWindow):
     # -------------------------------------------------------- inicialização
     def _startup(self) -> None:
         self._refresh_sidebar()
-        if self._store.folders:
+        pending = list(self._pending_open_paths)
+        self._pending_open_paths = []
+        if pending:
+            self.handle_open_paths(pending)
+            if self._store.folders and self._scan_thread is None:
+                self.start_scan()
+            elif not self._store.folders:
+                self._library_page.set_loading(False)
+        elif self._store.folders:
             self.start_scan()
         else:
             self._library_page.set_loading(False)
@@ -293,13 +306,24 @@ class MainWindow(QMainWindow):
         scan = payload["scan"]
         lrc_files = payload.get("lrc_files") or {}
 
-        self._tracks = list(scan.tracks)
+        old_lrc_states = self._lrc_states
+        scanned_tracks = list(scan.tracks)
+        scanned_keys = {normalize_key(track.path) for track in scanned_tracks}
+        kept_external = {
+            key: track for key, track in self._external_tracks.items() if key not in scanned_keys
+        }
+        self._external_tracks = kept_external
+        self._tracks = scanned_tracks + list(kept_external.values())
+        self._tracks.sort(key=lambda track: natural_key(track.title or Path(track.path).stem))
         self._tracks_by_key = {normalize_key(track.path): track for track in self._tracks}
         self._lrc_states = {
             key: info["state"]
             for key, info in lrc_files.items()
             if isinstance(info, dict) and info.get("state") in ("synced", "plain")
         }
+        for key in kept_external:
+            if key in old_lrc_states:
+                self._lrc_states[key] = old_lrc_states[key]
         self._store.set_scan_cache(scan.cache)
 
         self._library_page.set_loading(False)
@@ -389,6 +413,189 @@ class MainWindow(QMainWindow):
         self._refresh_sidebar()
         self.start_scan()
         return True
+
+    # ------------------------------------------------------------- abrir com
+    def _registered_folder_for(self, path: str | Path) -> str | None:
+        key = normalize_key(path)
+        for folder in self._store.folders:
+            folder_key = normalize_key(folder)
+            if key == folder_key:
+                return folder
+            try:
+                if os.path.commonpath([key, folder_key]) == folder_key:
+                    return folder
+            except ValueError:
+                continue
+        return None
+
+    def open_folder(self, path: str | Path) -> bool:
+        """Reconhece uma pasta aberta pelo Explorer/linha de comando na barra lateral."""
+        if not path:
+            return False
+        candidate = absolute_path(path)
+        if not os.path.isdir(candidate):
+            self._toast.show_message("Pasta não encontrada.", "error")
+            return False
+        existing = self._registered_folder_for(candidate)
+        if existing is not None:
+            self._on_folder_selected(existing)
+            self._refresh_sidebar()
+            return True
+        if not self.add_folder(candidate):
+            return False
+        self._on_folder_selected(candidate)
+        self._refresh_sidebar()
+        return True
+
+    def _sibling_tracks(self, folder: str | Path) -> list[Track]:
+        """Todas as músicas de áudio diretamente na pasta, em ordem natural por título."""
+        try:
+            entries = [
+                entry
+                for entry in Path(folder).iterdir()
+                if entry.is_file() and is_supported_audio(entry)
+            ]
+        except OSError:
+            return []
+        entries.sort(key=lambda entry: natural_key(entry.name))
+        tracks: list[Track] = []
+        seen: set[str] = set()
+        for entry in entries:
+            track = self._track_for_path(entry, allow_read=True)
+            if track is None:
+                continue
+            key = normalize_key(track.path)
+            if key in seen:
+                continue
+            seen.add(key)
+            tracks.append(track)
+        tracks.sort(
+            key=lambda track: (
+                natural_key(track.title or Path(track.path).stem),
+                natural_key(Path(track.path).name),
+            )
+        )
+        return tracks
+
+    def open_audio_files(self, paths: Iterable[str | Path] | str | Path) -> bool:
+        """Abre um arquivo (ou arquivos) e monta a fila com as músicas irmãs da pasta."""
+        if isinstance(paths, (str, Path)):
+            raw_paths: list[str | Path] = [paths]
+        else:
+            raw_paths = list(paths)
+        files: list[str] = []
+        seen: set[str] = set()
+        for raw in raw_paths:
+            if not raw:
+                continue
+            candidate = absolute_path(raw)
+            key = normalize_key(candidate)
+            if key in seen:
+                continue
+            if os.path.isfile(candidate) and is_supported_audio(candidate):
+                seen.add(key)
+                files.append(candidate)
+        if not files:
+            return False
+
+        target = files[0]
+        target_folder = normalize_key(Path(target).parent)
+        same_folder = all(
+            normalize_key(Path(item).parent) == target_folder for item in files
+        )
+        before_external = set(self._external_tracks)
+        if same_folder:
+            queue_tracks = self._sibling_tracks(Path(target).parent)
+        else:
+            queue_tracks = []
+            for item in files:
+                track = self._track_for_path(item, allow_read=True)
+                if track is not None:
+                    queue_tracks.append(track)
+
+        target_track = self._track_for_path(target, allow_read=True)
+        if target_track is None:
+            return False
+        target_key = normalize_key(target_track.path)
+        if target_key not in {normalize_key(track.path) for track in queue_tracks}:
+            queue_tracks.insert(0, target_track)
+
+        if set(self._external_tracks) != before_external:
+            self._library_page.set_tracks(self._tracks)
+            self._library_page.set_favorite_keys(self._favorites)
+            self._library_page.set_lrc_states(self._lrc_states)
+            self._refresh_sidebar()
+
+        queue_paths = [track.path for track in queue_tracks]
+        start_index = next(
+            (
+                index
+                for index, track in enumerate(queue_tracks)
+                if normalize_key(track.path) == target_key
+            ),
+            0,
+        )
+        self._queue = PlayQueue(
+            queue_paths,
+            start_index=start_index,
+            shuffle=self._queue.shuffle,
+            repeat=self._queue.repeat,
+        )
+        self._play_track(target_track, autoplay=True)
+        self.show_now_playing()
+        return True
+
+    def handle_open_paths(self, paths: Iterable[str | Path]) -> None:
+        """Trata caminhos recebidos do Explorer, de "Abrir com" ou da linha de comando."""
+        folders: list[str] = []
+        audio_files: list[str] = []
+        missing: list[str] = []
+        unsupported: list[str] = []
+        for raw in paths or []:
+            if raw is None:
+                continue
+            text = str(raw).strip()
+            if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+                text = text[1:-1]
+            if not text:
+                continue
+            candidate = absolute_path(text)
+            if os.path.isdir(candidate):
+                folders.append(candidate)
+            elif os.path.isfile(candidate):
+                if is_supported_audio(candidate):
+                    audio_files.append(candidate)
+                else:
+                    unsupported.append(candidate)
+            else:
+                missing.append(text)
+
+        for folder in folders:
+            self.open_folder(folder)
+        if audio_files:
+            self.open_audio_files(audio_files)
+        if not folders and not audio_files:
+            if missing:
+                name = Path(missing[0]).name or missing[0]
+                self._toast.show_message(f'Arquivo ou pasta não encontrado: "{name}".', "error", 3600)
+            elif unsupported:
+                name = Path(unsupported[0]).name or unsupported[0]
+                self._toast.show_message(
+                    f'Formato de áudio não suportado: "{name}".', "error", 3600
+                )
+
+    def handle_open_request(self, paths: list[str] | None = None) -> None:
+        if paths:
+            self.handle_open_paths(paths)
+        self._bring_to_front()
+
+    def _bring_to_front(self) -> None:
+        state = self.windowState()
+        if state & Qt.WindowState.WindowMinimized:
+            self.setWindowState(state & ~Qt.WindowState.WindowMinimized)
+        self.show()
+        self.raise_()
+        self.activateWindow()
 
     def remove_folder(self, path: str | Path) -> bool:
         if not path:
@@ -518,8 +725,14 @@ class MainWindow(QMainWindow):
             candidate = absolute_path(path)
             if os.path.isfile(candidate) and is_supported_audio(candidate):
                 track = read_track(candidate)
+                key = normalize_key(track.path)
+                self._external_tracks[key] = track
                 self._tracks.append(track)
-                self._tracks_by_key[normalize_key(track.path)] = track
+                self._tracks_by_key[key] = track
+                lyrics, _, _ = self._load_lyrics_for(track)
+                kind = _lyrics_kind(lyrics)
+                if kind != "none":
+                    self._lrc_states[key] = kind
                 return track
         return None
 
