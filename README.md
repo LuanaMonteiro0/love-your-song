@@ -1,6 +1,6 @@
 # Love Your Song
 
-Player de música **local e offline** para ouvir suas próprias músicas com carinho — com biblioteca, favoritas, playlists, fila, capas e letras `.lrc` sincronizadas em destaque. Interface em português do Brasil, na mesma família visual do LRC Studio.
+Player de música **local e offline** para ouvir suas próprias músicas com carinho — com biblioteca, visualização de álbuns por pasta, favoritas, playlists, fila, capas e letras `.lrc` sincronizadas em destaque. Interface em português do Brasil, na mesma família visual do LRC Studio.
 
 ![Tela "Tocando agora" com letra sincronizada](docs/screenshots/now_playing.png)
 
@@ -8,6 +8,7 @@ Player de música **local e offline** para ouvir suas próprias músicas com car
 
 - **Toca a sua música:** play/pausa, anterior/próxima, barra de progresso, volume com mudo, modo aleatório e repetição (desligada, fila inteira ou uma música).
 - **Biblioteca organizada:** adicione suas pastas de músicas (ou arraste-as para a janela), pesquise por título, artista ou álbum (ignorando acentos e maiúsculas), filtre por **Com letra / Sem letra / Favoritas** e por pasta.
+- **Álbuns dentro de uma pasta:** ao abrir uma pasta na barra lateral, alterne entre **Faixas** e **Álbuns**. A visão de álbuns agrupa as músicas pelas etiquetas de álbum (ou pela subpasta, quando não há etiqueta), mostra capa, artista, quantidade de faixas e duração; clique em um álbum para ver e tocar só as faixas dele.
 - **Abrir com:** abra uma música direto do Explorer (ou por linha de comando), toque na hora e navegue com anterior/próxima entre todas as músicas da mesma pasta; abra uma pasta e ela entra como atalho na barra lateral.
 - **Favoritas:** marque suas músicas preferidas pela lista, pela barra do player, pela tela "Tocando agora" ou pelo teclado.
 - **Playlists:** crie listas com nome próprio na barra lateral, adicione músicas da biblioteca ou abertas com "Abrir com", pesquise, reordene, remova e toque tudo na ordem escolhida — sem nunca apagar seus arquivos.
@@ -27,6 +28,8 @@ Player de música **local e offline** para ouvir suas próprias músicas com car
 | ![Biblioteca vazia](docs/screenshots/library_empty.png) | ![Tocando agora sem letra](docs/screenshots/now_playing_no_lyrics.png) |
 
 ![Playlist aberta com músicas, capa e reprodução em andamento](docs/screenshots/playlists.png)
+
+![Álbuns de uma pasta em grade, com capas e contagem de faixas](docs/screenshots/albums.png)
 
 ## Como executar
 
@@ -78,6 +81,15 @@ Também funciona com `python love_your_song.py` ou dando dois cliques em `inicia
 5. Clique com o **botão direito** em qualquer música para: **Tocar agora**, **Favoritar / Remover das favoritas**, **Adicionar à playlist**, **Associar letra .lrc…**, **Desvincular letra** (quando há vínculo manual) e **Abrir pasta**.
 6. Para remover uma pasta da biblioteca, clique com o botão direito nela na barra lateral e escolha **Remover pasta da biblioteca**. **Nenhum arquivo do seu computador é apagado** — a pasta só deixa de ser exibida.
 7. A **última música ouvida** é lembrada: ao abrir o app, ela já fica preparada no player (sem começar a tocar) com a letra carregada.
+
+### Álbuns dentro de uma pasta
+
+1. Clique em uma **pasta** na barra lateral. Acima da lista aparece a barra da pasta, com o chip do nome e a alternância **Faixas / Álbuns** (por padrão, a pasta continua abrindo em **Faixas**).
+2. Escolha **Álbuns** para ver uma grade com todos os álbuns daquela pasta. As faixas são agrupadas pela etiqueta **álbum**; quando o arquivo não tem essa etiqueta, vale o nome da subpasta onde ele está. Álbuns com artistas diferentes aparecem como **Vários artistas**.
+3. Cada cartão mostra a capa, o nome do álbum, o artista, a quantidade de faixas e a duração total. A busca e os chips **Tudo / Favoritas / Com letra / Sem letra** continuam valendo e filtram os álbuns e as faixas exibidas.
+4. Clique em um álbum para abrir o detalhe: capa maior, artista, quantidade de faixas, duração e a lista ordenada por número de faixa. Use **Tocar álbum** ou clique em uma faixa para montar a fila só com as músicas daquele álbum, respeitando **Aleatório** e **Repetição**.
+5. No detalhe, o coração e o menu de contexto funcionam como na biblioteca (**Tocar agora**, **Favoritar**, **Adicionar à playlist**, letras `.lrc` e **Abrir pasta**). **Voltar aos álbuns** retorna à grade; trocar para **Faixas**, limpar a pasta ou clicar em **Biblioteca / Favoritas** volta à lista normal.
+6. A visão de álbuns é só uma forma de organizar e tocar: nenhum arquivo, etiqueta ou `.lrc` é alterado, e o caminho de uma pasta ou álbum não fica salvo como preferência — ao abrir o app, as pastas continuam em **Faixas**.
 
 ### Abrir com (Explorer e linha de comando)
 
@@ -169,7 +181,7 @@ Os atalhos valem quando o foco não está no campo de busca:
 
 ## Testes
 
-O projeto tem **74 testes automatizados** (núcleo, biblioteca, armazenamento, fila, letras `.lrc`, playlists e interface com player simulado):
+O projeto tem **79 testes automatizados** (núcleo, biblioteca, agrupamento por álbum, armazenamento, fila, letras `.lrc`, playlists e interface com player simulado):
 
 ```powershell
 cd love-your-song
@@ -202,13 +214,15 @@ love-your-song/
 │  │  ├─ util.py            # texto, tempos, normalização de caminhos
 │  │  ├─ lrc.py             # leitura de .lrc (simples, sincronizado e aprimorado)
 │  │  ├─ library.py         # etiquetas, capas embutidas/da pasta e varredura
+│  │  ├─ albums.py          # agrupamento das faixas da pasta por álbum
 │  │  ├─ store.py           # preferências, playlists e dados em JSON com gravação atômica
 │  │  └─ queue.py           # fila de reprodução (aleatório e repetição)
 │  └─ ui/                   # interface PySide6
 │     ├─ main_window.py     # orquestração, atalhos, arrastar/soltar, persistência
 │     ├─ now_playing.py     # tela "Tocando agora" com capa e letras
 │     ├─ lyrics_view.py     # painel de letras pintado (destaque, rolagem, karaokê)
-│     ├─ library_page.py    # biblioteca (busca, filtros, lista, estados vazios)
+│     ├─ library_page.py    # biblioteca (busca, filtros, lista, álbuns e estados vazios)
+│     ├─ albums_view.py     # grade de capas dos álbuns e página de detalhe do álbum
 │     ├─ playlist_page.py   # página da playlist, diálogo de nome e seletor de músicas
 │     ├─ sidebar.py         # navegação lateral, pastas e playlists
 │     ├─ player_bar.py      # barra inferior do player

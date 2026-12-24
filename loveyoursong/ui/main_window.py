@@ -158,6 +158,7 @@ class MainWindow(QMainWindow):
         self._sidebar.playlistDeleteRequested.connect(self._on_delete_playlist)
 
         self._library_page.playRequested.connect(self._on_library_play)
+        self._library_page.playContextRequested.connect(self._on_library_play_context)
         self._library_page.favoriteRequested.connect(self._on_library_favorite)
         self._library_page.contextMenuRequested.connect(self._on_track_context)
         self._library_page.addFolderRequested.connect(self.choose_folder)
@@ -1385,10 +1386,13 @@ class MainWindow(QMainWindow):
         return None
 
     def _on_library_play(self, path: str) -> None:
-        context = [track.path for track in self._library_page.visible_tracks()]
-        if normalize_key(path) not in {normalize_key(item) for item in context}:
+        context = self._library_page.playback_context(path)
+        if not context:
             context = [track.path for track in self._tracks]
         self.play_path(path, context=context or None, autoplay=True)
+
+    def _on_library_play_context(self, path: str, context: list[str]) -> None:
+        self.play_path(path, context=list(context) or None, autoplay=True)
 
     def _on_library_favorite(self, path: str) -> None:
         self.toggle_favorite(path)
@@ -1856,7 +1860,7 @@ class MainWindow(QMainWindow):
                     self.add_to_playlist(created["id"], track.path)
             return
         if key == "play":
-            context = [t.path for t in self._library_page.visible_tracks()]
+            context = self._library_page.playback_context(track.path)
             self.play_path(track.path, context=context or None, autoplay=True)
             return
         if key == "favorite":

@@ -1679,3 +1679,206 @@ def test_playlist_selection_survives_library_scan(qapp, make_window, library):
     assert [track.title for track in window.playlist_page.visible_tracks()] == ["Beta"]
     assert window.playlist_page.visible_tracks()[0].path == absolute_path(files[1])
     assert normalize_key(files[1]) in window.playlist_page.delegate.lrc_states
+
+
+# ---------------------------------------------------------- álbuns na pasta
+@pytest.fixture
+def album_library(qapp, tmp_path):
+    """Pasta com dois álbuns: um com artista único e outro com participações."""
+    folder = tmp_path / "discografia"
+    alfa = folder / "Album Alfa"
+    beta = folder / "Album Beta"
+    primeira = write_mp3_with_tags(
+        alfa / "01 - Primeira.mp3",
+        title="Primeira",
+        artist="Artista A",
+        album="Álbum Alfa",
+        track="1/2",
+    )
+    segunda = write_mp3_with_tags(
+        alfa / "02 - Segunda.mp3",
+        title="Segunda",
+        artist="Artista A",
+        album="Álbum Alfa",
+        track="2/2",
+    )
+    unica = write_mp3_with_tags(
+        beta / "01 - Única.mp3",
+        title="Única",
+        artist="Artista B",
+        album="Álbum Beta",
+        track="1/1",
+    )
+    parceria = write_mp3_with_tags(
+        beta / "02 - Parceria.mp3",
+        title="Parceria",
+        artist="Artista C",
+        album="Álbum Beta",
+        track="2/2",
+    )
+    (alfa / "01 - Primeira.lrc").write_text(SYNCED_LRC, encoding="utf-8")
+    return folder, [primeira, segunda, unica, parceria]
+
+
+def test_folder_album_view_groups_filters_and_resets(make_window, album_library):
+    folder, files = album_library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    page = window.library_page
+
+    # A alternância só existe com uma pasta filtrada; sem pasta, nada muda.
+    assert page._folder_bar.isHidden() is True
+    page.set_view_mode("albums")
+    assert page.current_view_mode() == "tracks"
+
+    window._on_folder_selected(folder)
+    _app().processEvents()
+    assert page._folder_bar.isHidden() is False
+    assert page._view_toggle.isHidden() is False
+    assert page.current_view_mode() == "tracks"
+    assert page._view_stack.currentWidget() is page._tracks_view
+
+    page.set_view_mode("albums")
+    _app().processEvents()
+    assert page.current_view_mode() == "albums"
+    assert page._title.text() == "Álbuns"
+    assert page._subtitle.text().startswith("2 álbuns  ·  4 músicas")
+    assert page._view_stack.currentWidget() is page.album_grid
+    albums = page.albums()
+    assert [(a.title, a.artist, a.count) for a in albums] == [
+        ("Álbum Alfa", "Artista A", 2),
+        ("Álbum Beta", "Vários artistas", 2),
+    ]
+    assert [track.title for track in albums[0].tracks] == ["Primeira", "Segunda"]
+    assert [track.title for track in albums[1].tracks] == ["Única", "Parceria"]
+    assert page.album_grid.album_count() == 2
+    # A lista de faixas da pasta continua pronta para o modo Faixas.
+    assert page.visible_count() == 4
+
+    # A busca filtra os álbuns e as faixas mostradas dentro de cada um.
+    page.search_field.setText("segunda")
+    assert [(album.title, album.count) for album in page.albums()] == [("Álbum Alfa", 1)]
+    assert page.album_grid.album_count() == 1
+    page.search_field.setText("inexistente")
+    assert page.albums() == []
+    assert page.album_grid.album_count() == 0
+    page.clear_search()
+    assert page.album_grid.album_count() == 2
+
+    # Filtros de letra e favoritas também valem para os álbuns.
+    page.set_filter_mode("with")
+    assert [(album.title, album.count) for album in page.albums()] == [("Álbum Alfa", 1)]
+    page.set_filter_mode("favorites")
+    assert page.albums() == []
+    page.set_filter_mode("all")
+    assert page.album_grid.album_count() == 2
+
+    # Limpar a pasta volta para Faixas e esconde a alternância.
+    page._clear_folder_filter()
+    _app().processEvents()
+    assert page.current_folder_filter() is None
+    assert page.current_view_mode() == "tracks"
+    assert page._folder_bar.isHidden() is True
+    assert page._view_toggle.isHidden() is True
+    assert page._view_stack.currentWidget() is page._tracks_view
+    assert page.visible_count() == 4
+
+
+def test_album_detail_playback_favorites_filters_and_back(make_window, album_library):
+    folder, files = album_library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    window._on_folder_selected(folder)
+    page = window.library_page
+    page.set_view_mode("albums")
+    _app().processEvents()
+
+    # Clicar no cartão do álbum abre o detalhe.
+    grid = page.album_grid
+    index = grid.model().index(0, 0)
+    assert index.isValid()
+    QTest.mouseClick(
+        grid.viewport(),
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+        grid.visualRect(index).center(),
+    )
+    _app().processEvents()
+    alfa_key = page.current_album_key()
+    assert alfa_key == "album:album alfa"
+    assert page._view_stack.currentWidget() is page.album_detail
+    detail = page.album_detail
+    assert detail.album is not None and detail.album.title == "Álbum Alfa"
+    assert [track.title for track in detail._model.tracks()] == ["Primeira", "Segunda"]
+    assert detail._title_label.text() == "Álbum Alfa"
+    assert detail._artist_label.text() == "Artista A"
+    assert detail.delegate.lrc_states[normalize_key(files[0])] == "synced"
+
+    # Tocar álbum monta a fila só com as faixas do álbum, na ordem dele.
+    detail.play_button.click()
+    _app().processEvents()
+    assert window.is_playing()
+    assert window.current_track.title == "Primeira"
+    assert [Path(path).name for path in window.queue.items] == [
+        "01 - Primeira.mp3",
+        "02 - Segunda.mp3",
+    ]
+    assert window.queue.count == 2 and window.queue.current_index == 0
+    assert detail.delegate.playing_key == normalize_key(files[0])
+    assert detail.delegate.playing is True
+    assert page.delegate.playing_key == normalize_key(files[0])
+    assert page.delegate.playing is True
+
+    # Clicar em outra faixa do álbum mantém o contexto do álbum.
+    detail.track_list.playRequested.emit(1)
+    _app().processEvents()
+    assert window.current_track.title == "Segunda"
+    assert window.queue.current_index == 1
+    assert [Path(path).name for path in window.queue.items] == [
+        "01 - Primeira.mp3",
+        "02 - Segunda.mp3",
+    ]
+
+    # O menu "Tocar agora" também respeita o álbum aberto.
+    segunda_track = window._tracks_by_key[normalize_key(files[1])]
+    window._handle_track_context_choice(segunda_track, "play")
+    assert window.current_track.title == "Segunda"
+    assert window.queue.count == 2
+    assert window.queue.current_index == 1
+
+    # Favoritar pelo detalhe sincroniza os dois delegates e o armazenamento.
+    detail.track_list.favoriteRequested.emit(1)
+    assert store.is_favorite(files[1])
+    assert normalize_key(files[1]) in detail.delegate.favorites
+    assert normalize_key(files[1]) in page.delegate.favorites
+    window.toggle_play()
+    assert window.is_playing() is False
+    assert detail.delegate.playing is False
+    assert page.delegate.playing is False
+
+    # A busca filtra as faixas dentro do álbum; se o álbum sumir, volta à grade.
+    page.search_field.setText("segunda")
+    _app().processEvents()
+    assert [track.title for track in detail._model.tracks()] == ["Segunda"]
+    page.search_field.setText("inexistente")
+    _app().processEvents()
+    assert page.current_album_key() == ""
+    assert page._view_stack.currentWidget() is page.album_grid
+    assert page.album_grid.album_count() == 0
+    page.clear_search()
+    _app().processEvents()
+    assert page._view_stack.currentWidget() is page.album_grid
+    assert page.album_grid.album_count() == 2
+
+    # Abrir e voltar; depois alternar para Faixas encerra o detalhe.
+    assert page.open_album(alfa_key) is True
+    detail.back_button.click()
+    _app().processEvents()
+    assert page.current_album_key() == ""
+    assert page._view_stack.currentWidget() is page.album_grid
+    assert page.open_album(alfa_key) is True
+    page._view_tracks_button.click()
+    _app().processEvents()
+    assert page.current_view_mode() == "tracks"
+    assert page._view_stack.currentWidget() is page._tracks_view
+    assert page.visible_count() == 4

@@ -290,6 +290,32 @@ QPushButton[variant="chipMint"]:checked:hover {{
     border: 1px solid rgba(90, 216, 181, 0.70);
     color: {MINT_SOFT};
 }}
+QFrame#viewToggle {{
+    background-color: {FIELD};
+    border: 1px solid {BORDER};
+    border-radius: 16px;
+}}
+QPushButton[variant="segment"] {{
+    background-color: transparent;
+    border: none;
+    color: {MUTED};
+    border-radius: 13px;
+    padding: 5px 11px;
+    font-size: 11.5px;
+    font-weight: 600;
+}}
+QPushButton[variant="segment"]:hover {{
+    color: {TEXT};
+}}
+QPushButton[variant="segment"]:checked {{
+    background-color: #213250;
+    color: {TEXT};
+    font-weight: 700;
+}}
+QPushButton[variant="segment"]:checked:hover {{
+    background-color: #283C5E;
+    color: {TEXT};
+}}
 QPushButton#lyricsButton {{
     border-radius: 11px;
     padding: 7px 12px;
