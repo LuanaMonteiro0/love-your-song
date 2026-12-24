@@ -6,6 +6,7 @@ import pytest
 
 from loveyoursong.core.lrc import (
     Word,
+    build_sidecar_lrc_index,
     decode_lrc_bytes,
     find_sidecar_lrc,
     load_lyrics,
@@ -136,3 +137,8 @@ def test_load_lyrics_and_find_sidecar(tmp_path: Path) -> None:
     audio2.write_bytes(b"")
     assert find_sidecar_lrc(audio2) is None
     assert find_sidecar_lrc(tmp_path / "inexistente" / "x.mp3") is None
+
+    (tmp_path / "ignorar.txt").write_text("x", encoding="utf-8")
+    index = build_sidecar_lrc_index(tmp_path)
+    assert index == {"música.lrc": sidecar}
+    assert build_sidecar_lrc_index(tmp_path / "inexistente") == {}

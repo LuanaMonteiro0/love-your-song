@@ -1249,6 +1249,44 @@ def test_startup_open_copy_uses_cached_library_before_scan(qapp, tmp_path, libra
         qapp.processEvents()
 
 
+def test_startup_preloads_cached_library_and_shows_progress(qapp, tmp_path, library):
+    folder, files = library
+    store_path = tmp_path / "cache" / "store.json"
+    store = Store(store_path)
+    store.add_folder(str(folder))
+    first = MainWindow(store, player=FakePlayer(), autostart=False)
+    first.show()
+    run_scan(qapp, first)
+    first._save_now()
+    first._save_timer.stop()
+    first._tick_timer.stop()
+    first.close()
+    qapp.processEvents()
+
+    store2 = Store(store_path)
+    assert store2.scan_cache
+    window = MainWindow(store2, player=FakePlayer(), autostart=False)
+    window.show()
+    window.start_scan = lambda: None  # verifica o estado antes da varredura
+    try:
+        window._startup()
+        qapp.processEvents()
+        assert [track.title for track in window.tracks] == ["Alfa", "Beta", "Gama"]
+        assert window.library_page.visible_count() == 3
+        assert window.sidebar._nav_buttons["library"]._count == "3"
+
+        window.library_page.set_loading(True)
+        window.library_page.set_scan_progress(2, 5)
+        assert "2 de 5" in window.library_page._subtitle.text()
+        window.library_page.set_loading(False)
+        assert window.library_page._subtitle.text().startswith("3 músicas")
+    finally:
+        window._save_timer.stop()
+        window._tick_timer.stop()
+        window.close()
+        qapp.processEvents()
+
+
 # ---------------------------------------------------------------- playlists
 def test_playlist_create_rename_delete_and_sidebar(make_window, library):
     folder, files = library

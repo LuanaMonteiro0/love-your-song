@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 from PySide6.QtCore import QThread, Signal
 
 from ..core.library import scan_folders
-from ..core.lrc import find_sidecar_lrc, load_lyrics
+from ..core.lrc import build_sidecar_lrc_index, load_lyrics
 from ..core.store import normalize_key
 
 
@@ -28,14 +29,24 @@ class LibraryScanThread(QThread):
 
     def run(self) -> None:  # noqa: D401
         try:
+            last_reported = 0
+
             def progress(done: int, total: int) -> None:
+                nonlocal last_reported
                 if self.isInterruptionRequested():
                     raise _ScanCancelled()
-                self.progressed.emit(done, total)
+                if total <= 0:
+                    return
+                step = max(1, total // 100)
+                if last_reported == 0 or done == total or done - last_reported >= step:
+                    last_reported = done
+                    self.progressed.emit(done, total)
 
             result = scan_folders(self._folders, self._cache, progress=progress)
 
             lrc_files: dict[str, dict] = {}
+            sidecar_indexes: dict[str, dict[str, Path]] = {}
+            lyric_states: dict[str, str] = {}
             for track in result.tracks:
                 if self.isInterruptionRequested():
                     return
@@ -43,19 +54,34 @@ class LibraryScanThread(QThread):
                 mapped = self._lrc_map.get(key, "")
                 lrc_path = mapped if mapped and os.path.isfile(mapped) else ""
                 if not lrc_path:
-                    sidecar = find_sidecar_lrc(track.path)
+                    folder = os.path.dirname(track.path)
+                    folder_key = os.path.normcase(folder)
+                    index = sidecar_indexes.get(folder_key)
+                    if index is None:
+                        index = build_sidecar_lrc_index(folder)
+                        sidecar_indexes[folder_key] = index
+                    sidecar = index.get((Path(track.path).stem + ".lrc").casefold())
                     if sidecar is not None:
                         lrc_path = str(sidecar)
                 if not lrc_path:
                     continue
-                try:
-                    lyrics = load_lyrics(lrc_path)
-                except Exception:
+                state_key = os.path.normcase(os.path.normpath(lrc_path))
+                state = lyric_states.get(state_key)
+                if state is None:
+                    try:
+                        lyrics = load_lyrics(lrc_path)
+                    except Exception:
+                        state = ""
+                    else:
+                        if not lyrics.lines:
+                            state = ""
+                        else:
+                            synced = bool(lyrics.synced and lyrics.timed_count > 0)
+                            state = "synced" if synced else "plain"
+                    lyric_states[state_key] = state
+                if not state:
                     continue
-                if not lyrics.lines:
-                    continue
-                synced = bool(lyrics.synced and lyrics.timed_count > 0)
-                lrc_files[key] = {"path": lrc_path, "state": "synced" if synced else "plain"}
+                lrc_files[key] = {"path": lrc_path, "state": state}
 
             if self.isInterruptionRequested():
                 return

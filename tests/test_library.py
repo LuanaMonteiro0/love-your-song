@@ -61,8 +61,39 @@ def test_folder_cover_lookup(music_dir: Path) -> None:
 
 
 def test_supported_audio_extensions() -> None:
-    assert is_supported_audio("a.MP3") and is_supported_audio("b.flac") and is_supported_audio("c.m4a")
+    assert (
+        is_supported_audio("a.MP3")
+        and is_supported_audio("b.flac")
+        and is_supported_audio("c.m4a")
+        and is_supported_audio("d.MP4")
+    )
     assert not is_supported_audio("capa.jpg") and not is_supported_audio("letra.lrc")
+
+
+def test_scan_folders_includes_mp4_music(music_dir: Path) -> None:
+    clip = music_dir / "Artista MP4 - Faixa em Vídeo.mp4"
+    clip.write_bytes(b"\x00\x00\x00\x18ftypmp42conteudo")
+    result = scan_folders([music_dir])
+    assert len(result.tracks) == 1
+    track = result.tracks[0]
+    assert track.path.endswith("Faixa em Vídeo.mp4")
+    assert track.title == "Faixa em Vídeo"
+    assert track.artist == "Artista MP4"
+    assert track.format == "MP4"
+
+
+def test_read_track_skips_large_unused_id3_frame(music_dir: Path) -> None:
+    from mutagen.id3 import ID3, TXXX
+
+    path = write_mp3_with_tags(music_dir / "rapida.mp3", title="Rápida", artist="Artista")
+    tags = ID3(str(path))
+    tags.add(TXXX(encoding=3, desc="COVERART", value="A" * 300_000))
+    tags.save(str(path), v2_version=3)
+    track = read_track(path)
+    assert track.title == "Rápida"
+    assert track.artist == "Artista"
+    assert track.duration_ms > 0
+    assert read_cover_art(path) is None
 
 
 def test_scan_folders_recursive_cache_and_changes(tmp_path: Path) -> None:

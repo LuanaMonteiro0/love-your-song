@@ -17,6 +17,7 @@ O módulo não importa Qt: é só texto e matemática.
 
 from __future__ import annotations
 
+import os
 import re
 from bisect import bisect_right
 from dataclasses import dataclass, field
@@ -302,6 +303,25 @@ def find_sidecar_lrc(audio_path: str | Path) -> Path | None:
     except OSError:
         return None
     return None
+
+
+def build_sidecar_lrc_index(folder: str | Path) -> dict[str, Path]:
+    """Lista uma pasta uma única vez e mapeia ``nome.lrc`` em minúsculas para o caminho."""
+    index: dict[str, Path] = {}
+    try:
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                name = entry.name.casefold()
+                if not name.endswith(".lrc"):
+                    continue
+                try:
+                    if entry.is_file():
+                        index[name] = Path(entry.path)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return index
 
 
 def looks_like_lrc(path: str | Path) -> bool:

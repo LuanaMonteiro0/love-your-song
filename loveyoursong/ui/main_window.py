@@ -326,8 +326,14 @@ class MainWindow(QMainWindow):
     def _startup(self) -> None:
         pending = list(self._pending_open_paths)
         self._pending_open_paths = []
-        if pending and self._store.folders:
+        if self._store.folders:
             self._preload_cached_library()
+            if self._tracks:
+                # Mostra na hora o que já está no cache; a varredura confere e
+                # acrescenta as músicas novas em segundo plano.
+                self._library_page.set_tracks(self._tracks)
+                self._library_page.set_favorite_keys(self._favorites)
+                self._library_page.set_lrc_states(self._lrc_states)
         self._refresh_sidebar()
         if pending:
             self.handle_open_paths(pending)
@@ -363,9 +369,7 @@ class MainWindow(QMainWindow):
         thread.start()
 
     def _on_scan_progress(self, done: int, total: int) -> None:
-        # A varredura é silenciosa; o estado de carregamento já está visível
-        # quando a biblioteca ainda está vazia.
-        pass
+        self._library_page.set_scan_progress(done, total)
 
     def _on_scan_finished(self, payload: object) -> None:
         sender = self.sender()

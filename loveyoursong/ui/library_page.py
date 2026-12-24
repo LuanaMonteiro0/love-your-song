@@ -545,6 +545,7 @@ class LibraryEmptyState(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._is_loading = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(30, 30, 30, 30)
         layout.setSpacing(8)
@@ -558,7 +559,7 @@ class LibraryEmptyState(QWidget):
         self._title.setStyleSheet(f"color: {theme.TEXT};")
         layout.addWidget(self._title)
         self._subtitle = QLabel(
-            "Adicione a pasta onde estão suas músicas. O Love Your Song lê MP3, FLAC, WAV, M4A,\n"
+            "Adicione a pasta onde estão suas músicas. O Love Your Song lê MP3, FLAC, WAV, MP4, M4A,\n"
             "OGG e mais — e encontra sozinho os arquivos .lrc com o mesmo nome do áudio.",
             self,
         )
@@ -583,20 +584,31 @@ class LibraryEmptyState(QWidget):
         layout.addWidget(self._hint)
         layout.addStretch(3)
 
+    @staticmethod
+    def _loading_text(done: int = 0, total: int = 0) -> str:
+        if total > 0:
+            return f"Lendo etiquetas, capas e durações… {done} de {total} músicas."
+        return "Lendo etiquetas, capas e durações. Já já tudo aparece aqui."
+
     def set_loading(self, loading: bool) -> None:
+        self._is_loading = bool(loading)
         if loading:
             self._title.setText("Analisando sua biblioteca…")
-            self._subtitle.setText("Lendo etiquetas, capas e durações. Já já tudo aparece aqui.")
+            self._subtitle.setText(self._loading_text())
             self._button.setVisible(False)
             self._hint.setVisible(False)
         else:
             self._title.setText("Sua biblioteca está vazia")
             self._subtitle.setText(
-                "Adicione a pasta onde estão suas músicas. O Love Your Song lê MP3, FLAC, WAV, M4A,\n"
+                "Adicione a pasta onde estão suas músicas. O Love Your Song lê MP3, FLAC, WAV, MP4, M4A,\n"
                 "OGG e mais — e encontra sozinho os arquivos .lrc com o mesmo nome do áudio."
             )
             self._button.setVisible(True)
             self._hint.setVisible(True)
+
+    def set_progress(self, done: int, total: int) -> None:
+        if self._is_loading:
+            self._subtitle.setText(self._loading_text(done, total))
 
 
 class LibraryPage(QWidget):
@@ -620,6 +632,8 @@ class LibraryPage(QWidget):
         self._search_text = ""
         self._active_key = ""
         self._loading = False
+        self._scan_done = 0
+        self._scan_total = 0
         self._view_mode = "tracks"
         self._global_albums = False
         self._open_album_key = ""
@@ -975,13 +989,30 @@ class LibraryPage(QWidget):
         self._search.setFocus()
         self._search.selectAll()
 
+    def _scan_progress_text(self) -> str:
+        if self._scan_total > 0:
+            return (
+                f"Analisando sua biblioteca… {self._scan_done} de {self._scan_total} músicas"
+            )
+        return "Analisando suas músicas…"
+
     def set_loading(self, loading: bool) -> None:
         self._loading = bool(loading)
+        self._scan_done = 0
+        self._scan_total = 0
         self._empty.set_loading(self._loading)
         if self._loading and not self._all_tracks:
             self._stack.setCurrentWidget(self._empty)
-            self._subtitle.setText("Analisando suas músicas…")
         self._update_header()
+
+    def set_scan_progress(self, done: int, total: int) -> None:
+        if not self._loading:
+            return
+        self._scan_done = max(0, int(done))
+        self._scan_total = max(0, int(total))
+        self._subtitle.setText(self._scan_progress_text())
+        if not self._all_tracks:
+            self._empty.set_progress(self._scan_done, self._scan_total)
 
     def visible_tracks(self) -> list[Track]:
         return list(self._visible)
@@ -1122,10 +1153,14 @@ class LibraryPage(QWidget):
         }
         album_mode = self._album_mode_active()
         self._title.setText("Álbuns" if album_mode else titles.get(self._mode, "Biblioteca"))
-        if total == 0:
-            self._subtitle.setText("Analisando suas músicas…" if self._loading else "Nenhuma música adicionada ainda")
+        if self._loading:
+            self._subtitle.setText(self._scan_progress_text())
+            if total == 0:
+                return
+        elif total == 0:
+            self._subtitle.setText("Nenhuma música adicionada ainda")
             return
-        if album_mode:
+        elif album_mode:
             album_count = len(self._albums)
             parts = ["1 álbum" if album_count == 1 else f"{album_count} álbuns"]
             if visible != total:
@@ -1140,8 +1175,9 @@ class LibraryPage(QWidget):
             parts = [f"{total} músicas"]
             if total_ms:
                 parts.append(format_total_time(total_ms))
-        parts.append(f"{with_lyrics} com letra")
-        self._subtitle.setText("  ·  ".join(parts))
+        if not self._loading:
+            parts.append(f"{with_lyrics} com letra")
+            self._subtitle.setText("  ·  ".join(parts))
 
         # Contagens discretas nos chips.
         self._chips["all"].setText(f"Tudo  {total}")

@@ -106,7 +106,7 @@ Também funciona com `python love_your_song.py` ou dando dois cliques em `inicia
 
 Depois de rodar o instalador (`instalar.bat`), o Love Your Song fica registrado para o seu usuário do Windows:
 
-- **Arquivo de música:** clique com o botão direito em um `.mp3`, `.flac`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.aac` ou `.wma` e escolha **Abrir com → Love Your Song** (ou **Abrir com Love Your Song** no menu de contexto). O app abre já tocando a música na tela "Tocando agora". Se o arquivo aberto for uma cópia de uma música que já está na biblioteca (mesmo título, artista e duração, mesmo em outra pasta), o app reconhece como a mesma música: mantém favorita, letra e destaque, e não duplica a entrada na biblioteca.
+- **Arquivo de música:** clique com o botão direito em um `.mp3`, `.flac`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.mp4`, `.aac` ou `.wma` e escolha **Abrir com → Love Your Song** (ou **Abrir com Love Your Song** no menu de contexto). O app abre já tocando a música na tela "Tocando agora". Se o arquivo aberto for uma cópia de uma música que já está na biblioteca (mesmo título, artista e duração, mesmo em outra pasta), o app reconhece como a mesma música: mantém favorita, letra e destaque, e não duplica a entrada na biblioteca.
 - **Músicas da mesma pasta:** o app reconhece automaticamente todos os arquivos de áudio que estão **na mesma pasta** do arquivo aberto e monta a fila com eles, em ordem natural pelos nomes dos arquivos (ex.: `01`, `02`, ..., `10`). Use **anterior/próxima** (ou `Ctrl+←` / `Ctrl+→`) para passear pelas outras músicas da pasta. Letras `.lrc` ao lado de cada áudio e capas da pasta continuam funcionando, mesmo que a pasta não esteja na biblioteca. Subpastas não entram nessa fila, e músicas abertas de fora não são despejadas na lista da biblioteca — mas podem ser adicionadas a playlists pelo botão **Adicionar à playlist** na tela "Tocando agora".
 - **Pasta:** clique com o botão direito em uma pasta e escolha **Abrir com Love Your Song**. Se ela ainda não estiver na biblioteca, é adicionada e passa a aparecer como entrada na barra lateral (**Pastas**), já selecionada; se já estiver, o app só seleciona o atalho existente, sem duplicar.
 - **Aplicativo padrão (opcional):** o app também aparece em **Configurações → Aplicativos → Aplicativos padrão** do Windows; se quiser, escolha o Love Your Song como padrão dos formatos suportados. O instalador não força a troca das associações que você já usa.
@@ -177,10 +177,10 @@ Os atalhos valem quando o foco não está no campo de busca:
 
 ## Formatos, capas e etiquetas
 
-- **Áudio:** `MP3`, `FLAC`, `WAV`, `OGG`, `OPUS`, `M4A`, `AAC` e `WMA`. A reprodução usa o QtMultimedia (backend FFmpeg incluído no PySide6); a reprodução real foi verificada com arquivos MP3, FLAC e M4A (o tempo avança e a duração é lida corretamente). Arquivos corrompidos ou incompletos não derrubam o app: um aviso amigável aparece e a biblioteca segue funcionando.
+- **Áudio:** `MP3`, `FLAC`, `WAV`, `OGG`, `OPUS`, `M4A`, `MP4`, `AAC` e `WMA` (incluindo músicas em `.mp4` com áudio AAC, como vídeos musicais baixados). A reprodução usa o QtMultimedia (backend FFmpeg incluído no PySide6); a reprodução real foi verificada com arquivos MP3, FLAC e M4A (o tempo avança e a duração é lida corretamente). Arquivos corrompidos ou incompletos não derrubam o app: um aviso amigável aparece e a biblioteca segue funcionando.
 - **Etiquetas:** título, artista, álbum, número da faixa, duração, taxa de amostragem, bits e taxa de bits são lidos com `mutagen`. Sem etiquetas, o nome do arquivo é aproveitado (`Artista - Título.mp3`).
 - **Capas:** nesta ordem — arte embutida no arquivo, arquivos `cover`, `folder`, `front`, `album` ou `capa` (`.jpg`, `.jpeg`, `.png` ou `.webp`) na pasta do álbum, ou uma arte gerada em degradê com as iniciais da música. As capas ficam em cache durante a sessão.
-- **Desempenho:** a varredura roda em segundo plano e guarda em cache os dados de cada arquivo (caminho, tamanho e data de modificação); arquivos inalterados não são relidos nas próximas aberturas.
+- **Desempenho:** a varredura roda em segundo plano com progresso visível e guarda em cache os dados de cada arquivo (caminho, tamanho e data de modificação); arquivos inalterados não são relidos nas próximas aberturas. O que já está no cache aparece na biblioteca assim que o app abre, enquanto a conferência termina em seguida. A leitura de MP3 ignora quadros ID3 gigantes que não são necessários (como capas em base64), a busca de `.lrc` lista cada pasta uma única vez e arquivos novos têm as etiquetas lidas em paralelo.
 
 ## Onde ficam os seus dados
 
@@ -192,7 +192,7 @@ Os atalhos valem quando o foco não está no campo de busca:
 
 ## Testes
 
-O projeto tem **82 testes automatizados** (núcleo, biblioteca, agrupamento por álbum, armazenamento, fila, letras `.lrc`, playlists e interface com player simulado):
+O projeto tem **85 testes automatizados** (núcleo, biblioteca, agrupamento por álbum, armazenamento, fila, letras `.lrc`, playlists e interface com player simulado):
 
 ```powershell
 cd love-your-song

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import os
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Iterable
@@ -22,12 +23,17 @@ AUDIO_EXTENSIONS: tuple[str, ...] = (
     ".ogg",
     ".opus",
     ".m4a",
+    ".mp4",
     ".aac",
     ".wma",
 )
 _AUDIO_SET = frozenset(AUDIO_EXTENSIONS)
 FOLDER_COVER_NAMES: tuple[str, ...] = ("cover", "folder", "front", "album", "capa")
 _FOLDER_COVER_EXTENSIONS: tuple[str, ...] = (".jpg", ".jpeg", ".png", ".webp")
+_SCAN_WORKERS = 2
+_ID3_TEXT_FRAMES = ("TIT2", "TPE1", "TALB", "TRCK")
+_ID3_SELECTED_FRAMES: dict | None = None
+_ID3_COVER_FRAMES: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -119,6 +125,103 @@ def _fallback_names(path: Path) -> tuple[str, str]:
     return title, artist
 
 
+def _selected_id3_frames() -> dict:
+    """Apenas os quadros necessários: evita decodificar capas/letras gigantes no ID3."""
+    global _ID3_SELECTED_FRAMES
+    if _ID3_SELECTED_FRAMES is None:
+        from mutagen.id3 import Frames, Frames_2_2
+
+        wanted = {name: Frames[name] for name in _ID3_TEXT_FRAMES if name in Frames}
+        for raw_name, frame_cls in Frames_2_2.items():
+            alias = raw_name.rstrip("\x00")
+            if alias and frame_cls.__base__.__name__ in _ID3_TEXT_FRAMES:
+                wanted[alias] = frame_cls
+        _ID3_SELECTED_FRAMES = wanted
+    return _ID3_SELECTED_FRAMES
+
+
+def _selected_cover_frames() -> dict:
+    global _ID3_COVER_FRAMES
+    if _ID3_COVER_FRAMES is None:
+        from mutagen.id3 import Frames, Frames_2_2
+
+        wanted: dict = {}
+        if "APIC" in Frames:
+            wanted["APIC"] = Frames["APIC"]
+        for raw_name, frame_cls in Frames_2_2.items():
+            alias = raw_name.rstrip("\x00")
+            if alias and frame_cls.__base__.__name__ == "APIC":
+                wanted[alias] = frame_cls
+        _ID3_COVER_FRAMES = wanted
+    return _ID3_COVER_FRAMES
+
+
+def _looks_like_mpeg_audio(file_path: Path) -> bool:
+    """Distingue MP3 de arquivos MP4 renomeados como .mp3 (comuns em downloads)."""
+    try:
+        with file_path.open("rb") as handle:
+            head = handle.read(10)
+    except OSError:
+        return False
+    if head.startswith(b"ID3"):
+        return True
+    return len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0
+
+
+def _id3_frame_text(tags: object, key: str) -> str:
+    if tags is None:
+        return ""
+    try:
+        frame = tags.get(key)  # type: ignore[attr-defined]
+    except Exception:
+        return ""
+    if frame is None:
+        return ""
+    raw = getattr(frame, "text", None)
+    if isinstance(raw, (list, tuple)):
+        return str(raw[0]).strip() if raw else ""
+    return str(raw or "").strip()
+
+
+def _read_mpeg_metadata(file_path: Path) -> dict | None:
+    """Leitura rápida de MP3: etiquetas ID3 selecionadas + informações do fluxo MPEG."""
+    if not _looks_like_mpeg_audio(file_path):
+        return None
+    from mutagen.id3 import ID3
+    from mutagen.mp3 import MPEGInfo
+
+    tags = None
+    try:
+        tags = ID3(str(file_path), known_frames=_selected_id3_frames())
+    except Exception:
+        tags = None
+    title = _id3_frame_text(tags, "TIT2")
+    artist = _id3_frame_text(tags, "TPE1")
+    album = _id3_frame_text(tags, "TALB")
+    track_no = _parse_track_number(_id3_frame_text(tags, "TRCK"))
+
+    duration_ms = sample_rate = bits = bitrate = 0
+    try:
+        with file_path.open("rb") as handle:
+            info = MPEGInfo(handle)
+        duration_ms = max(0, int(round(float(getattr(info, "length", 0.0) or 0.0) * 1000)))
+        sample_rate = int(getattr(info, "sample_rate", 0) or 0)
+        bits = int(getattr(info, "bits_per_sample", 0) or 0)
+        bitrate = int(getattr(info, "bitrate", 0) or 0)
+    except Exception:
+        pass
+    return {
+        "title": title,
+        "artist": artist,
+        "album": album,
+        "track_no": track_no,
+        "duration_ms": duration_ms,
+        "sample_rate": sample_rate,
+        "bits": bits,
+        "bitrate": bitrate,
+    }
+
+
 def read_track(path: str | Path) -> Track:
     """Lê uma faixa do disco; nunca levanta exceção por arquivo corrompido."""
     file_path = Path(path)
@@ -132,27 +235,42 @@ def read_track(path: str | Path) -> Track:
     title = artist = album = ""
     duration_ms = track_no = sample_rate = bits = bitrate = 0
 
-    try:
-        import mutagen
-
-        audio = mutagen.File(str(file_path), easy=True)
-    except Exception:
-        audio = None
-
-    if audio is not None:
+    metadata = None
+    if file_path.suffix.casefold() == ".mp3":
+        metadata = _read_mpeg_metadata(file_path)
+    if metadata is not None:
+        title = metadata["title"]
+        artist = metadata["artist"]
+        album = metadata["album"]
+        track_no = metadata["track_no"]
+        duration_ms = metadata["duration_ms"]
+        sample_rate = metadata["sample_rate"]
+        bits = metadata["bits"]
+        bitrate = metadata["bitrate"]
+    else:
         try:
-            info = audio.info
-            duration_ms = max(0, int(round(float(getattr(info, "length", 0.0) or 0.0) * 1000)))
-            sample_rate = int(getattr(info, "sample_rate", 0) or 0)
-            bits = int(getattr(info, "bits_per_sample", 0) or 0)
-            bitrate = int(getattr(info, "bitrate", 0) or 0)
+            import mutagen
+
+            audio = mutagen.File(str(file_path), easy=True)
         except Exception:
-            pass
-        tags = getattr(audio, "tags", None)
-        title = _tag_value(tags, ("title", "TIT2", "\xa9nam", "Title"))
-        artist = _tag_value(tags, ("artist", "TPE1", "\xa9ART", "Author", "WM/Author"))
-        album = _tag_value(tags, ("album", "TALB", "\xa9alb", "WM/AlbumTitle"))
-        track_no = _parse_track_number(_tag_value(tags, ("tracknumber", "TRCK", "trkn", "WM/TrackNumber")))
+            audio = None
+
+        if audio is not None:
+            try:
+                info = audio.info
+                duration_ms = max(0, int(round(float(getattr(info, "length", 0.0) or 0.0) * 1000)))
+                sample_rate = int(getattr(info, "sample_rate", 0) or 0)
+                bits = int(getattr(info, "bits_per_sample", 0) or 0)
+                bitrate = int(getattr(info, "bitrate", 0) or 0)
+            except Exception:
+                pass
+            tags = getattr(audio, "tags", None)
+            title = _tag_value(tags, ("title", "TIT2", "\xa9nam", "Title"))
+            artist = _tag_value(tags, ("artist", "TPE1", "\xa9ART", "Author", "WM/Author"))
+            album = _tag_value(tags, ("album", "TALB", "\xa9alb", "WM/AlbumTitle"))
+            track_no = _parse_track_number(
+                _tag_value(tags, ("tracknumber", "TRCK", "trkn", "WM/TrackNumber"))
+            )
 
     fallback_title, fallback_artist = _fallback_names(file_path)
     if not title:
@@ -180,10 +298,26 @@ def read_track(path: str | Path) -> Track:
 
 def read_cover_art(path: str | Path) -> bytes | None:
     """Extrai a capa embutida no áudio (ID3/APIC, FLAC, MP4, OGG), se houver."""
+    file_path = Path(path)
+    if file_path.suffix.casefold() == ".mp3" and _looks_like_mpeg_audio(file_path):
+        try:
+            from mutagen.id3 import ID3
+
+            tags = ID3(str(file_path), known_frames=_selected_cover_frames())
+        except Exception:
+            tags = None
+        if tags is not None:
+            try:
+                frames = tags.getall("APIC")
+                if frames:
+                    return bytes(frames[0].data)
+            except Exception:
+                return None
+            return None
     try:
         import mutagen
 
-        audio = mutagen.File(str(path))
+        audio = mutagen.File(str(file_path))
     except Exception:
         return None
     if audio is None:
@@ -308,7 +442,7 @@ def scan_folders(
     seen: set[str] = set()
     read_count = reused_count = missing_files = 0
 
-    paths: list[Path] = []
+    unique_paths: list[tuple[str, Path]] = []
     for folder in folders:
         root = Path(folder)
         if not root.is_dir():
@@ -321,22 +455,33 @@ def scan_folders(
                 )
                 for filename in sorted(filenames, key=natural_key):
                     candidate = Path(current_root) / filename
-                    if is_supported_audio(candidate):
-                        paths.append(candidate)
+                    if not is_supported_audio(candidate):
+                        continue
+                    key = _cache_key(candidate)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    unique_paths.append((key, candidate))
         except OSError:
             continue
 
-    total = len(paths)
-    for index, candidate in enumerate(paths, start=1):
-        key = _cache_key(candidate)
-        if key in seen:
-            continue
-        seen.add(key)
+    total = len(unique_paths)
+    processed = 0
+
+    def advance() -> None:
+        nonlocal processed
+        processed += 1
+        if progress is not None:
+            progress(processed, total)
+
+    pending: list[tuple[str, Path]] = []
+    for key, candidate in unique_paths:
         try:
             stat = candidate.stat()
             size, mtime = int(stat.st_size), float(stat.st_mtime)
         except OSError:
             missing_files += 1
+            advance()
             continue
         cached = old_cache.get(key)
         if (
@@ -347,20 +492,42 @@ def scan_folders(
         ):
             try:
                 track = Track.from_dict(cached)
-                reused_count += 1
             except Exception:
-                track = read_track(candidate)
-                read_count += 1
+                pending.append((key, candidate))
+                continue
+            reused_count += 1
+            new_cache[key] = track.to_dict()
+            tracks.append(track)
+            advance()
         else:
-            track = read_track(candidate)
-            read_count += 1
-        new_cache[key] = track.to_dict()
-        tracks.append(track)
-        if progress is not None:
+            pending.append((key, candidate))
+
+    if pending:
+        output: list[tuple[str, Track]] = []
+        executor = ThreadPoolExecutor(
+            max_workers=min(_SCAN_WORKERS, len(pending)),
+            thread_name_prefix="lys-scan",
+        )
+        try:
+            futures = {
+                executor.submit(read_track, candidate): key
+                for key, candidate in pending
+            }
             try:
-                progress(index, total)
-            except Exception:
-                pass
+                for future in as_completed(futures):
+                    key = futures[future]
+                    output.append((key, future.result()))
+                    advance()
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+        finally:
+            executor.shutdown(wait=True, cancel_futures=True)
+        for key, track in output:
+            read_count += 1
+            new_cache[key] = track.to_dict()
+            tracks.append(track)
 
     tracks.sort(key=lambda track: natural_key(track.title or Path(track.path).stem))
     return ScanResult(
