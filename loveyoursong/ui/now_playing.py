@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPen, QRadialGradient
 from PySide6.QtWidgets import (
     QFrame,
@@ -274,6 +274,7 @@ class NowPlayingPage(QWidget):
     associateRequested = Signal()
     removeLyricsRequested = Signal()
     favoriteToggled = Signal()
+    addToPlaylistRequested = Signal(QPoint)
     offsetStepRequested = Signal(int)
     lineActivated = Signal(int)
     openLibraryRequested = Signal()
@@ -346,6 +347,9 @@ class NowPlayingPage(QWidget):
         left_layout.addLayout(chips)
         left_layout.addSpacing(12)
 
+        track_actions = QHBoxLayout()
+        track_actions.setContentsMargins(0, 0, 0, 0)
+        track_actions.setSpacing(8)
         self._fav_button = QPushButton("  Favoritar", left)
         self._fav_button.setProperty("variant", "favorite")
         self._fav_button.setCheckable(True)
@@ -355,7 +359,19 @@ class NowPlayingPage(QWidget):
         self._fav_button.setIcon(icons.icon("heart", theme.TEXT_SOFT, 15))
         self._fav_button.setToolTip("Marcar como favorita (F)")
         self._fav_button.clicked.connect(self.favoriteToggled.emit)
-        left_layout.addWidget(self._fav_button, 0, Qt.AlignmentFlag.AlignLeft)
+        track_actions.addWidget(self._fav_button)
+
+        self._playlist_button = QPushButton("  Adicionar à playlist", left)
+        self._playlist_button.setProperty("variant", "soft")
+        self._playlist_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._playlist_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._playlist_button.setFixedHeight(38)
+        self._playlist_button.setIcon(icons.icon("playlist", theme.TEXT_SOFT, 15))
+        self._playlist_button.setToolTip("Adicionar a música atual a uma playlist")
+        self._playlist_button.clicked.connect(self._emit_add_to_playlist)
+        track_actions.addWidget(self._playlist_button)
+        track_actions.addStretch(1)
+        left_layout.addLayout(track_actions)
         left_layout.addStretch(1)
 
         layout.addWidget(left, 0, Qt.AlignmentFlag.AlignTop)
@@ -422,6 +438,10 @@ class NowPlayingPage(QWidget):
 
         layout.addWidget(self._lyrics_card, 1)
         self._stack.setCurrentWidget(self._empty_track)
+
+    def _emit_add_to_playlist(self) -> None:
+        pos = self._playlist_button.mapToGlobal(QPoint(0, self._playlist_button.height() + 4))
+        self.addToPlaylistRequested.emit(pos)
 
     # -- API ---------------------------------------------------------------
     @property

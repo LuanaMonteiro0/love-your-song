@@ -840,8 +840,15 @@ def test_track_context_menu_actions(make_window, tmp_path, library):
     # O menu muda conforme o estado da faixa.
     menu, actions = window._build_track_menu(tracks["Beta"])
     labels = [a.text() for a in menu.actions() if not a.isSeparator()]
-    assert labels == ["Tocar agora", "Favoritar", "Associar letra .lrc…", "Abrir pasta"]
+    assert labels == [
+        "Tocar agora",
+        "Favoritar",
+        "Adicionar à playlist",
+        "Associar letra .lrc…",
+        "Abrir pasta",
+    ]
     assert "disconnect" not in actions
+    assert actions["new_playlist"].text() == "Nova playlist…"
 
     window._handle_track_context_choice(tracks["Beta"], "favorite")
     assert store.is_favorite(beta)
@@ -917,6 +924,9 @@ def test_close_saves_store(qapp, tmp_path, library):
     window.toggle_shuffle()
     window.toggle_favorite(files[1])
     window._apply_position(33_000)
+    playlist = window.create_playlist("Para a estrada", show=True)
+    assert playlist is not None
+    assert window.add_tracks_to_playlist(playlist["id"], [files[1], files[2]]) == 2
 
     window.close()
     assert player.shutdown_called is True
@@ -932,6 +942,13 @@ def test_close_saves_store(qapp, tmp_path, library):
     assert reloaded.lyrics_offset(files[1]) == 500
     assert reloaded.is_favorite(files[1])
     assert normalize_key(files[1]) in reloaded.scan_cache
+    assert reloaded.playlists == [
+        {
+            "id": playlist["id"],
+            "name": "Para a estrada",
+            "tracks": [absolute_path(files[1]), absolute_path(files[2])],
+        }
+    ]
 
 
 # ------------------------------------------------------------- abrir com
@@ -1230,3 +1247,435 @@ def test_startup_open_copy_uses_cached_library_before_scan(qapp, tmp_path, libra
         window._tick_timer.stop()
         window.close()
         qapp.processEvents()
+
+
+# ---------------------------------------------------------------- playlists
+def test_playlist_create_rename_delete_and_sidebar(make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+
+    created = window.create_playlist("  Para   Viajar ", show=True)
+    assert created is not None
+    pid = created["id"]
+    assert created["name"] == "Para Viajar"
+    assert store.get_playlist(pid)["name"] == "Para Viajar"
+    assert window.sidebar._playlists == [(pid, "Para Viajar", 0)]
+    assert window.selected_playlist_id == pid
+    assert window._stack.currentWidget() is window.playlist_page
+    assert window.sidebar.current_nav() == "playlist"
+    assert window.sidebar._active_playlist == pid
+    assert window.playlist_page.current_playlist_id() == pid
+    assert window.playlist_page._title.text() == "Para Viajar"
+    assert window.playlist_page._stack.currentWidget() is window.playlist_page._empty
+    assert len(window.sidebar._playlist_buttons) == 1
+    button = window.sidebar._playlist_buttons[0]
+    assert button.playlist_id == pid and button.isChecked()
+    assert button._count == "0"
+
+    # Nomes vazios ou repetidos (ignorando caixa/acentos) são recusados.
+    assert window.create_playlist("para viajar") is None
+    assert window._toast._kind == "error"
+    assert "Já existe" in window._toast._text
+    assert window.create_playlist("   ") is None
+    assert len(store.playlists) == 1
+
+    # Criar outra sem mostrar não muda a playlist aberta.
+    other = window.create_playlist("Foco", show=False)
+    assert other is not None
+    assert window.selected_playlist_id == pid
+    assert window._stack.currentWidget() is window.playlist_page
+    assert len(window.sidebar._playlist_buttons) == 2
+
+    assert window.rename_playlist(pid, "foco") is False
+    assert "Já existe" in window._toast._text
+    assert store.get_playlist(pid)["name"] == "Para Viajar"
+    assert window.rename_playlist(pid, "") is False
+    assert window.rename_playlist(pid, "  Estrada  ") is True
+    assert store.get_playlist(pid)["name"] == "Estrada"
+    assert window.playlist_page._title.text() == "Estrada"
+    assert window.sidebar._active_playlist == pid
+    assert [b.playlist_id for b in window.sidebar._playlist_buttons] == [pid, other["id"]]
+    assert window.sidebar._playlist_buttons[0].isChecked()
+
+    # Sair da playlist limpa a seleção; clicar no atalho lateral reabre.
+    window._on_nav("library")
+    assert window.selected_playlist_id == ""
+    assert window._stack.currentWidget() is window.library_page
+    assert window.sidebar.current_nav() == "library"
+    assert all(not b.isChecked() for b in window.sidebar._playlist_buttons)
+    window.sidebar._playlist_buttons[0].click()
+    _app().processEvents()
+    assert window.selected_playlist_id == pid
+    assert window._stack.currentWidget() is window.playlist_page
+    assert window.sidebar.current_nav() == "playlist"
+    assert window.sidebar._playlist_buttons[0].isChecked()
+
+    # Excluir uma playlist não selecionada mantém a atual aberta.
+    assert window.delete_playlist(other["id"]) is True
+    assert window.selected_playlist_id == pid
+    assert window._stack.currentWidget() is window.playlist_page
+    assert [item["id"] for item in store.playlists] == [pid]
+
+    # Excluir a playlist aberta volta para a biblioteca sem apagar arquivos.
+    assert window.delete_playlist(pid) is True
+    assert window.selected_playlist_id == ""
+    assert window._stack.currentWidget() is window.library_page
+    assert window.sidebar.current_nav() == "library"
+    assert window.sidebar._active_playlist == ""
+    assert store.playlists == []
+    assert "excluída" in window._toast._text
+    assert all(path.is_file() for path in files)
+    assert window.delete_playlist(pid) is False
+
+
+def test_playlist_name_dialog_validates(qapp):
+    from loveyoursong.ui.playlist_page import PlaylistNameDialog
+
+    dialog = PlaylistNameDialog(None, title="Nova playlist", existing_names=["Rock", "Foco"])
+    assert dialog._confirm.isEnabled() is False
+    dialog._edit.setText("rock")
+    assert "Já existe" in dialog._error.text()
+    assert dialog._confirm.isEnabled() is False
+    dialog._edit.setText("  Jazz   Clássico ")
+    assert dialog._confirm.isEnabled() is True
+    assert dialog._error.text() == ""
+    assert dialog.name() == "Jazz Clássico"
+
+    rename = PlaylistNameDialog(
+        None,
+        title="Renomear playlist",
+        initial="Rock",
+        existing_names=["Rock", "Foco"],
+        ignore_name="Rock",
+    )
+    assert rename._confirm.isEnabled() is True
+    assert rename.name() == "Rock"
+    rename._edit.setText("Foco")
+    assert "Já existe" in rename._error.text()
+    assert rename._confirm.isEnabled() is False
+
+
+def test_playlist_add_reorder_remove_and_picker(make_window, tmp_path, library):
+    from loveyoursong.ui.playlist_page import PlaylistPickerDialog
+
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    tracks = {track.title: track for track in window.tracks}
+    created = window.create_playlist("Minha Mix", show=True)
+    assert created is not None
+    pid = created["id"]
+
+    # Menu de contexto da biblioteca mostra a playlist na subseção de adicionar.
+    menu, actions = window._build_track_menu(tracks["Gama"])
+    assert actions[f"add_to_playlist:{pid}"].text() == "Minha Mix"
+    assert actions["new_playlist"].text() == "Nova playlist…"
+
+    window._handle_track_context_choice(tracks["Gama"], f"add_to_playlist:{pid}")
+    assert store.get_playlist(pid)["tracks"] == [absolute_path(files[2])]
+    assert [track.title for track in window.playlist_page.visible_tracks()] == ["Gama"]
+    assert window.playlist_page._stack.currentWidget() is window.playlist_page._content
+    assert "adicionada" in window._toast._text
+    assert window.sidebar._playlist_buttons[0]._count == "1"
+
+    # Adicionar de novo a mesma música não duplica.
+    window._handle_track_context_choice(tracks["Gama"], f"add_to_playlist:{pid}")
+    assert len(store.get_playlist(pid)["tracks"]) == 1
+    assert "já está" in window._toast._text
+
+    assert window.add_tracks_to_playlist(pid, [files[0], files[1]]) == 2
+    assert [Path(p).name for p in store.get_playlist(pid)["tracks"]] == [
+        "03 - Gama.mp3",
+        "01 - Alfa.mp3",
+        "02 - Beta.mp3",
+    ]
+    assert [track.title for track in window.playlist_page.visible_tracks()] == [
+        "Gama",
+        "Alfa",
+        "Beta",
+    ]
+    assert window.playlist_page._subtitle.text().startswith("3 músicas")
+    assert "Botão direito" in window.playlist_page._subtitle.text()
+    assert window.sidebar._playlist_buttons[0]._count == "3"
+
+    # Reordenar mantém a ordem no store e na página.
+    assert window.move_playlist_track(pid, files[0], -1) is True
+    assert [track.title for track in window.playlist_page.visible_tracks()] == [
+        "Alfa",
+        "Gama",
+        "Beta",
+    ]
+    assert [Path(p).name for p in store.get_playlist(pid)["tracks"]] == [
+        "01 - Alfa.mp3",
+        "03 - Gama.mp3",
+        "02 - Beta.mp3",
+    ]
+    assert window.move_playlist_track(pid, files[0], -1) is False
+    assert window.move_playlist_track(pid, files[2], 1) is True
+    assert [track.title for track in window.playlist_page.visible_tracks()] == [
+        "Alfa",
+        "Beta",
+        "Gama",
+    ]
+    assert window.move_playlist_track(pid, files[2], 1) is False
+    assert window.move_playlist_track(pid, tmp_path / "nao.mp3", 1) is False
+
+    # Menu de contexto da playlist: limites de reordenação, favoritar e remover.
+    current = store.get_playlist(pid)
+    menu, actions = window._build_playlist_track_menu(
+        tracks["Alfa"], current, index=0, count=3
+    )
+    labels = [action.text() for action in menu.actions() if not action.isSeparator()]
+    assert labels == [
+        "Tocar agora",
+        "Favoritar",
+        "Mover para cima",
+        "Mover para baixo",
+        "Remover da playlist",
+        "Associar letra .lrc…",
+        "Abrir pasta",
+    ]
+    assert actions["move_up"].isEnabled() is False
+    assert actions["move_down"].isEnabled() is True
+    window._handle_playlist_context_choice(pid, tracks["Alfa"], "move_down")
+    assert [track.title for track in window.playlist_page.visible_tracks()] == [
+        "Beta",
+        "Alfa",
+        "Gama",
+    ]
+    window._handle_playlist_context_choice(pid, tracks["Alfa"], "favorite")
+    assert store.is_favorite(files[0])
+    assert normalize_key(files[0]) in window.playlist_page.delegate.favorites
+    window._handle_playlist_context_choice(pid, tracks["Beta"], "remove")
+    assert [track.title for track in window.playlist_page.visible_tracks()] == ["Alfa", "Gama"]
+    assert [Path(p).name for p in store.get_playlist(pid)["tracks"]] == [
+        "01 - Alfa.mp3",
+        "03 - Gama.mp3",
+    ]
+    assert Path(files[1]).is_file()  # remover da playlist não apaga o arquivo
+    assert "continuam no disco" in window._toast._text
+    assert window.sidebar._playlist_buttons[0]._count == "2"
+    assert window.remove_from_playlist(pid, files[1]) is False
+
+    # Busca dentro da playlist.
+    window.playlist_page.search_field.setText("gama")
+    assert [track.title for track in window.playlist_page.visible_tracks()] == ["Gama"]
+    assert window.playlist_page._subtitle.text().startswith("1 de 2 músicas")
+    window.playlist_page.search_field.setText("")
+    assert window.playlist_page.visible_count() == 2
+
+    # Diálogo de escolha de músicas: busca, seleção e contagem.
+    dialog = PlaylistPickerDialog(None, playlist_name="Minha Mix", tracks=window.tracks)
+    assert dialog._list.count() == 3
+    assert dialog._confirm.isEnabled() is False
+    dialog._search.setText("beta")
+    visible = [
+        dialog._list.item(row)
+        for row in range(dialog._list.count())
+        if not dialog._list.item(row).isHidden()
+    ]
+    assert len(visible) == 1 and "Beta" in visible[0].text()
+    visible[0].setCheckState(Qt.CheckState.Checked)
+    assert dialog.selected_paths() == [absolute_path(files[1])]
+    assert dialog._confirm.isEnabled() is True
+    assert "(1)" in dialog._confirm.text()
+    dialog._search.setText("")
+    assert sum(
+        1
+        for row in range(dialog._list.count())
+        if not dialog._list.item(row).isHidden()
+    ) == 3
+
+
+def test_playlist_playback_order_navigation_and_sync(make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    created = window.create_playlist("Ordem", show=True)
+    assert created is not None
+    pid = created["id"]
+
+    # Playlist vazia não começa a tocar e orienta.
+    assert window.play_playlist(pid) is False
+    assert window.current_track is None
+    assert "ainda não tem músicas" in window._toast._text
+
+    assert window.add_tracks_to_playlist(pid, [files[2], files[0]]) == 2
+    assert [track.title for track in window.playlist_page.visible_tracks()] == [
+        "Gama",
+        "Alfa",
+    ]
+
+    # Tocar uma faixa da playlist cria a fila na ordem da playlist.
+    window.playlist_page.playRequested.emit(absolute_path(files[0]))
+    assert window.current_track.title == "Alfa"
+    assert window.is_playing()
+    assert [Path(p).name for p in window.queue.items] == ["03 - Gama.mp3", "01 - Alfa.mp3"]
+    assert window.queue.current_index == 1
+    assert window._stack.currentWidget() is window.playlist_page
+    assert window.playlist_page.delegate.playing_key == normalize_key(files[0])
+    assert window.playlist_page.delegate.playing is True
+    assert window.library_page.delegate.playing_key == normalize_key(files[0])
+
+    # Anterior/próxima seguem a ordem da playlist, e não a da biblioteca.
+    window.previous_track()
+    assert window.current_track.title == "Gama"
+    assert window.queue.current_index == 0
+    window.playlist_page.playAllRequested.emit()
+    assert window.current_track.title == "Gama"
+    assert window.queue.current_index == 0
+    window.next_track(manual=True)
+    assert window.current_track.title == "Alfa"
+    window.next_track(manual=True)
+    assert window.current_track.title == "Alfa"  # fim da fila, repetição desligada
+
+    # Modo aleatório continua valendo ao tocar uma playlist.
+    window.toggle_shuffle()
+    assert window.play_playlist(pid) is True
+    assert window.current_track.title == "Gama"
+    assert window.queue.shuffle is True
+    window.toggle_shuffle()
+    assert window.queue.shuffle is False
+
+    # Favoritas e letras atualizam também a página da playlist.
+    window.playlist_page.favoriteRequested.emit(absolute_path(files[0]))
+    assert store.is_favorite(files[0])
+    assert normalize_key(files[0]) in window.playlist_page.delegate.favorites
+    lrc = folder.parent / "alfa.lrc"
+    lrc.write_text(SYNCED_LRC, encoding="utf-8")
+    assert window.associate_lyrics(lrc, files[0]) is True
+    assert window.playlist_page.delegate.lrc_states[normalize_key(files[0])] == "synced"
+    window._handle_track_context_choice(window._lookup_track(files[0]), "disconnect")
+    assert normalize_key(files[0]) not in window.playlist_page.delegate.lrc_states
+
+
+def test_playlist_missing_files_state(make_window, tmp_path, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    created = window.create_playlist("Sumiu", show=True)
+    assert created is not None
+    pid = created["id"]
+    outside = write_mp3_with_tags(tmp_path / "sumiu.mp3", title="Sumiu", artist="X")
+    assert store.add_to_playlist(pid, outside)
+    window._refresh_playlist_page()
+    assert [track.title for track in window.playlist_page.visible_tracks()] == ["Sumiu"]
+
+    outside.unlink()
+    window._refresh_playlist_page()
+    assert window.playlist_page.visible_count() == 0
+    assert window.playlist_page._stack.currentWidget() is window.playlist_page._empty
+    assert window.playlist_page._empty._title.text() == "Músicas não encontradas"
+    assert store.get_playlist(pid)["tracks"] == [absolute_path(outside)]  # caminho preservado
+    assert window.play_playlist(pid) is False
+    assert "não foram encontradas" in window._toast._text
+
+
+def test_playlist_add_from_now_playing_menu(make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    created = window.create_playlist("No Player", show=False)
+    assert created is not None
+    pid = created["id"]
+    window.play_path(files[0])
+
+    assert window.now_page._playlist_button.text() == "  Adicionar à playlist"
+    menu, actions = window._build_add_to_playlist_menu()
+    labels = [action.text() for action in menu.actions() if not action.isSeparator()]
+    assert labels == ["No Player", "Nova playlist…"]
+    window._handle_track_context_choice(window.current_track, f"add_to_playlist:{pid}")
+    assert store.get_playlist(pid)["tracks"] == [absolute_path(files[0])]
+    assert window.now_page._playlist_button.isEnabled()
+
+
+def test_playlist_can_store_external_opened_track_without_library_pollution(
+    qapp, make_window, tmp_path, library
+):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(qapp, window)
+    outside_dir = tmp_path / "fora"
+    outside_dir.mkdir()
+    avulsa = write_mp3_with_tags(outside_dir / "Avulsa.mp3", title="Avulsa", artist="Artista X")
+
+    window.handle_open_paths([str(avulsa)])
+    assert window.current_track.title == "Avulsa"
+    assert len(window.tracks) == 3
+
+    created = window.create_playlist("Fora da Biblioteca", show=True)
+    assert created is not None
+    pid = created["id"]
+    assert window.add_to_playlist(pid, avulsa) is True
+    assert store.get_playlist(pid)["tracks"] == [absolute_path(avulsa)]
+    assert len(window.tracks) == 3  # a playlist não polui a biblioteca
+    assert window.library_page.visible_count() == 3
+    assert [track.title for track in window.playlist_page.visible_tracks()] == ["Avulsa"]
+
+    window.play_playlist(pid)
+    assert window.current_track.title == "Avulsa"
+    assert window.queue.items == [absolute_path(avulsa)]
+    assert window.is_playing()
+
+    # Mesmo sem redescobrir a pasta, a playlist resolve a faixa externa pelo caminho salvo.
+    window._save_now()
+    window.close()
+    qapp.processEvents()
+    store2 = Store(store.path)
+    player2 = FakePlayer()
+    window2 = MainWindow(store2, player=player2, autostart=False)
+    window2.show()
+    qapp.processEvents()
+    try:
+        assert window2.show_playlist(pid) is True
+        assert [track.title for track in window2.playlist_page.visible_tracks()] == ["Avulsa"]
+        assert window2.play_playlist(pid) is True
+        assert window2.current_track.title == "Avulsa"
+        assert window2.queue.items == [absolute_path(avulsa)]
+        assert len(window2.tracks) == 0
+    finally:
+        window2._save_timer.stop()
+        window2._tick_timer.stop()
+        window2.close()
+        qapp.processEvents()
+
+
+def test_playlist_deduplicates_same_music_copy(make_window, tmp_path, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    copia_dir = tmp_path / "copia"
+    copia_dir.mkdir()
+    beta_copia = write_mp3_with_tags(
+        copia_dir / "Beta copia.mp3", title="Beta", artist="Artista Dois", album="Outro Nome"
+    )
+    created = window.create_playlist("Copia", show=True)
+    assert created is not None
+    pid = created["id"]
+    assert window.add_to_playlist(pid, files[1]) is True
+    assert window.add_to_playlist(pid, beta_copia) is False
+    assert store.get_playlist(pid)["tracks"] == [absolute_path(files[1])]
+    assert [track.title for track in window.playlist_page.visible_tracks()] == ["Beta"]
+    assert "já está" in window._toast._text
+
+
+def test_playlist_selection_survives_library_scan(qapp, make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    created = window.create_playlist("Antes da Varredura", show=True)
+    assert created is not None
+    pid = created["id"]
+    assert window.add_to_playlist(pid, files[1]) is True
+    assert window.selected_playlist_id == pid
+    assert [track.title for track in window.playlist_page.visible_tracks()] == ["Beta"]
+
+    run_scan(qapp, window)
+    assert window.selected_playlist_id == pid
+    assert window._stack.currentWidget() is window.playlist_page
+    assert window.sidebar.current_nav() == "playlist"
+    assert window.sidebar._active_playlist == pid
+    assert window.sidebar._playlist_buttons[0].isChecked()
+    assert [track.title for track in window.playlist_page.visible_tracks()] == ["Beta"]
+    assert window.playlist_page.visible_tracks()[0].path == absolute_path(files[1])
+    assert normalize_key(files[1]) in window.playlist_page.delegate.lrc_states

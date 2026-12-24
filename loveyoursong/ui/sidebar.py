@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .. import __version__
 from ..core.util import shorten
 from . import icons, theme
 from .logo import LogoMark
@@ -178,20 +179,50 @@ class FolderButton(_SideItem):
         event.accept()
 
 
+class PlaylistButton(_SideItem):
+    renameRequested = Signal(str)
+    deleteRequested = Signal(str)
+
+    def __init__(self, playlist_id: str, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(text, "playlist", parent=parent, height=38, icon_size=16, font_size=12.5)
+        self.playlist_id = playlist_id
+        self._accent = theme.ACCENT
+        self._active_bg = (255, 180, 84)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        menu = QMenu(self)
+        rename_action = menu.addAction(icons.icon("edit", theme.TEXT_SOFT, 14), "Renomear playlist…")
+        rename_action.triggered.connect(lambda: self.renameRequested.emit(self.playlist_id))
+        delete_action = menu.addAction(icons.icon("trash", theme.DANGER, 14), "Excluir playlist")
+        delete_action.triggered.connect(lambda: self.deleteRequested.emit(self.playlist_id))
+        menu.addSeparator()
+        info = menu.addAction(icons.icon("music", theme.MUTED, 14), "As músicas não são apagadas")
+        info.setEnabled(False)
+        menu.exec(event.globalPos())
+        event.accept()
+
+
 class Sidebar(QWidget):
     navigate = Signal(str)
     folderSelected = Signal(str)
     addFolderRequested = Signal()
     folderRemoveRequested = Signal(str)
+    playlistSelected = Signal(str)
+    playlistAddRequested = Signal()
+    playlistRenameRequested = Signal(str)
+    playlistDeleteRequested = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setFixedWidth(252)
         self._nav_buttons: dict[str, SidebarNavButton] = {}
         self._folder_buttons: list[FolderButton] = []
+        self._playlist_buttons: list[PlaylistButton] = []
         self._active_nav = "now_playing"
         self._active_folder = ""
+        self._active_playlist = ""
         self._folders: list[tuple[str, int]] = []
+        self._playlists: list[tuple[str, str, int]] = []
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 22, 16, 14)
@@ -244,20 +275,7 @@ class Sidebar(QWidget):
 
         layout.addSpacing(22)
 
-        # -- pastas ---------------------------------------------------------
-        folders_header = QHBoxLayout()
-        folders_header.setContentsMargins(0, 0, 0, 0)
-        folders_header.setSpacing(4)
-        folders_header.addWidget(_section_label("PASTAS", self))
-        folders_header.addStretch(1)
-        add_button = IconButton(
-            self, "plus", size=26, icon_size=15, color=theme.MUTED, tooltip="Adicionar pasta de músicas (Ctrl+O)"
-        )
-        add_button.clicked.connect(self.addFolderRequested.emit)
-        folders_header.addWidget(add_button)
-        layout.addLayout(folders_header)
-        layout.addSpacing(6)
-
+        # -- pastas + playlists (na mesma rolagem) --------------------------
         self._folders_scroll = QScrollArea(self)
         self._folders_scroll.setWidgetResizable(True)
         self._folders_scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -269,10 +287,62 @@ class Sidebar(QWidget):
         self._folders_host = QWidget(self._folders_scroll)
         self._folders_host.setObjectName("foldersHost")
         self._folders_host.setStyleSheet("QWidget#foldersHost { background: transparent; }")
-        self._folders_layout = QVBoxLayout(self._folders_host)
+        self._lists_layout = QVBoxLayout(self._folders_host)
+        self._lists_layout.setContentsMargins(0, 0, 0, 0)
+        self._lists_layout.setSpacing(0)
+
+        folders_header = QHBoxLayout()
+        folders_header.setContentsMargins(0, 0, 0, 0)
+        folders_header.setSpacing(4)
+        folders_header.addWidget(_section_label("PASTAS", self._folders_host))
+        folders_header.addStretch(1)
+        add_button = IconButton(
+            self._folders_host,
+            "plus",
+            size=26,
+            icon_size=15,
+            color=theme.MUTED,
+            tooltip="Adicionar pasta de músicas (Ctrl+O)",
+        )
+        add_button.clicked.connect(self.addFolderRequested.emit)
+        folders_header.addWidget(add_button)
+        self._lists_layout.addLayout(folders_header)
+        self._lists_layout.addSpacing(6)
+
+        self._folders_box = QWidget(self._folders_host)
+        self._folders_box.setStyleSheet("background: transparent;")
+        self._folders_layout = QVBoxLayout(self._folders_box)
         self._folders_layout.setContentsMargins(0, 0, 0, 0)
         self._folders_layout.setSpacing(3)
-        self._folders_layout.addStretch(1)
+        self._lists_layout.addWidget(self._folders_box)
+        self._lists_layout.addSpacing(20)
+
+        playlists_header = QHBoxLayout()
+        playlists_header.setContentsMargins(0, 0, 0, 0)
+        playlists_header.setSpacing(4)
+        playlists_header.addWidget(_section_label("PLAYLISTS", self._folders_host))
+        playlists_header.addStretch(1)
+        add_playlist_button = IconButton(
+            self._folders_host,
+            "plus",
+            size=26,
+            icon_size=15,
+            color=theme.MUTED,
+            tooltip="Criar nova playlist",
+        )
+        add_playlist_button.clicked.connect(self.playlistAddRequested.emit)
+        playlists_header.addWidget(add_playlist_button)
+        self._lists_layout.addLayout(playlists_header)
+        self._lists_layout.addSpacing(6)
+
+        self._playlists_box = QWidget(self._folders_host)
+        self._playlists_box.setStyleSheet("background: transparent;")
+        self._playlists_layout = QVBoxLayout(self._playlists_box)
+        self._playlists_layout.setContentsMargins(0, 0, 0, 0)
+        self._playlists_layout.setSpacing(3)
+        self._lists_layout.addWidget(self._playlists_box)
+        self._lists_layout.addStretch(1)
+
         self._folders_scroll.setWidget(self._folders_host)
         layout.addWidget(self._folders_scroll, 1)
 
@@ -302,13 +372,14 @@ class Sidebar(QWidget):
         layout.addWidget(tip)
         layout.addSpacing(9)
 
-        version = QLabel("Love Your Song 1.0  ·  100% offline", self)
+        version = QLabel(f"Love Your Song {__version__}  ·  100% offline", self)
         version.setFont(theme.fonts().ui_font(10, 500))
         version.setStyleSheet(f"color: {theme.FAINT};")
         version.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(version)
 
         self._rebuild_folders()
+        self._rebuild_playlists()
 
     # -- API ---------------------------------------------------------------
     def set_active_nav(self, key: str) -> None:
@@ -317,6 +388,12 @@ class Sidebar(QWidget):
             self._nav_buttons[key].setChecked(True)
         elif key == "library_folder":
             self._nav_buttons["library"].setChecked(True)
+        else:
+            # Playlist selecionada: nenhum botão de navegação fica marcado.
+            self._nav_group.setExclusive(False)
+            for button in self._nav_buttons.values():
+                button.setChecked(False)
+            self._nav_group.setExclusive(True)
 
     def current_nav(self) -> str:
         return self._active_nav
@@ -331,37 +408,84 @@ class Sidebar(QWidget):
 
     def set_active_folder(self, folder: str | None) -> None:
         self._active_folder = folder or ""
+        if self._active_folder:
+            self._active_playlist = ""
+            for button in self._playlist_buttons:
+                button.setChecked(False)
         for button in self._folder_buttons:
             button.setChecked(button.path == self._active_folder)
 
-    def _rebuild_folders(self) -> None:
-        while self._folders_layout.count() > 1:
-            item = self._folders_layout.takeAt(0)
+    def set_playlists(self, playlists: list[tuple[str, str, int]]) -> None:
+        self._playlists = list(playlists)
+        valid_ids = {playlist_id for playlist_id, _, _ in self._playlists}
+        if self._active_playlist not in valid_ids:
+            self._active_playlist = ""
+        self._rebuild_playlists()
+
+    def set_active_playlist(self, playlist_id: str | None) -> None:
+        self._active_playlist = playlist_id or ""
+        if self._active_playlist:
+            self._active_folder = ""
+            for button in self._folder_buttons:
+                button.setChecked(False)
+        for button in self._playlist_buttons:
+            button.setChecked(button.playlist_id == self._active_playlist)
+
+    @staticmethod
+    def _clear_layout(layout: QVBoxLayout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 # Sai da árvore na hora (sem "fantasma" até o deleteLater).
                 widget.hide()
                 widget.setParent(None)
                 widget.deleteLater()
+
+    def _rebuild_folders(self) -> None:
+        self._clear_layout(self._folders_layout)
         self._folder_buttons = []
         if not self._folders:
-            hint = QLabel("Nenhuma pasta ainda.\nAdicione uma pasta com suas músicas.", self._folders_host)
+            hint = QLabel("Nenhuma pasta ainda.\nAdicione uma pasta com suas músicas.", self._folders_box)
             hint.setWordWrap(True)
             hint.setFont(theme.fonts().ui_font(11.5, 400))
             hint.setStyleSheet(f"color: {theme.FAINT}; padding: 6px 4px;")
-            self._folders_layout.insertWidget(0, hint)
+            self._folders_layout.addWidget(hint)
             return
-        for index, (path, count) in enumerate(self._folders):
+        for path, count in self._folders:
             name = Path(path).name or path
             label = shorten(name, 28)
-            button = FolderButton(path, label, self._folders_host)
+            button = FolderButton(path, label, self._folders_box)
             button.set_count(str(count))
             button.set_tooltip_text(f"{path}\n{count} música(s)\nClique com o botão direito para remover da biblioteca")
             button.setChecked(path == self._active_folder)
             button.clicked.connect(lambda checked=False, p=path: self._on_folder_clicked(p))
             button.removeRequested.connect(self.folderRemoveRequested.emit)
-            self._folders_layout.insertWidget(index, button)
+            self._folders_layout.addWidget(button)
             self._folder_buttons.append(button)
+
+    def _rebuild_playlists(self) -> None:
+        self._clear_layout(self._playlists_layout)
+        self._playlist_buttons = []
+        if not self._playlists:
+            hint = QLabel("Nenhuma playlist ainda.\nCrie uma no + acima.", self._playlists_box)
+            hint.setWordWrap(True)
+            hint.setFont(theme.fonts().ui_font(11.5, 400))
+            hint.setStyleSheet(f"color: {theme.FAINT}; padding: 6px 4px;")
+            self._playlists_layout.addWidget(hint)
+            return
+        for playlist_id, name, count in self._playlists:
+            button = PlaylistButton(playlist_id, shorten(name, 28), self._playlists_box)
+            button.set_count(str(count))
+            button.set_tooltip_text(
+                f"{name}\n{count} música(s)\nClique para abrir; botão direito para renomear ou excluir"
+            )
+            button.setChecked(playlist_id == self._active_playlist)
+            button.clicked.connect(lambda checked=False, pid=playlist_id: self._on_playlist_clicked(pid))
+            button.renameRequested.connect(self.playlistRenameRequested.emit)
+            button.deleteRequested.connect(self.playlistDeleteRequested.emit)
+            self._playlists_layout.addWidget(button)
+            self._playlist_buttons.append(button)
 
     def _on_nav_clicked(self, key: str) -> None:
         self._active_nav = key
@@ -376,6 +500,10 @@ class Sidebar(QWidget):
             self._active_folder = path
             self.set_active_folder(path)
             self.folderSelected.emit(path)
+
+    def _on_playlist_clicked(self, playlist_id: str) -> None:
+        self.set_active_playlist(playlist_id)
+        self.playlistSelected.emit(playlist_id)
 
     # -- pintura -----------------------------------------------------------
     def paintEvent(self, event) -> None:  # noqa: N802

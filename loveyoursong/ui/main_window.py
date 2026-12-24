@@ -9,11 +9,13 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QPoint, QTimer, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QLineEdit,
     QMainWindow,
     QMenu,
+    QMessageBox,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -31,6 +33,7 @@ from .library_page import LibraryPage
 from .logo import make_app_icon
 from .now_playing import NowPlayingPage
 from .player_bar import PlayerBar
+from .playlist_page import PlaylistNameDialog, PlaylistPage, PlaylistPickerDialog
 from .scanner import LibraryScanThread
 from .sidebar import Sidebar
 from .widgets import Toast
@@ -87,6 +90,7 @@ class MainWindow(QMainWindow):
         self._pending_open_paths: list[str] = [str(path) for path in (open_paths or []) if str(path)]
         self._title_bar_applied = False
         self._last_lrc_dir = ""
+        self._selected_playlist_id = ""
 
         self._queue = PlayQueue(shuffle=store.shuffle, repeat=store.repeat)
 
@@ -120,8 +124,10 @@ class MainWindow(QMainWindow):
         self._stack.setStyleSheet("QStackedWidget#pageStack { background-color: #090E19; border: none; }")
         self._now_page = NowPlayingPage(self._provider, self._stack)
         self._library_page = LibraryPage(self._provider, self._stack)
+        self._playlist_page = PlaylistPage(self._provider, self._stack)
         self._stack.addWidget(self._now_page)
         self._stack.addWidget(self._library_page)
+        self._stack.addWidget(self._playlist_page)
         right_layout.addWidget(self._stack, 1)
 
         self._bar = PlayerBar(self._provider, right)
@@ -146,6 +152,10 @@ class MainWindow(QMainWindow):
         self._sidebar.folderSelected.connect(self._on_folder_selected)
         self._sidebar.folderRemoveRequested.connect(self.remove_folder)
         self._sidebar.addFolderRequested.connect(self.choose_folder)
+        self._sidebar.playlistSelected.connect(self.show_playlist)
+        self._sidebar.playlistAddRequested.connect(self._on_new_playlist)
+        self._sidebar.playlistRenameRequested.connect(self._on_rename_playlist)
+        self._sidebar.playlistDeleteRequested.connect(self._on_delete_playlist)
 
         self._library_page.playRequested.connect(self._on_library_play)
         self._library_page.favoriteRequested.connect(self._on_library_favorite)
@@ -154,9 +164,22 @@ class MainWindow(QMainWindow):
         self._library_page.filterChanged.connect(self._on_filter_changed)
         self._library_page.folderCleared.connect(self._on_folder_cleared)
 
+        self._playlist_page.playRequested.connect(self._on_playlist_play)
+        self._playlist_page.favoriteRequested.connect(self._on_library_favorite)
+        self._playlist_page.trackContextMenuRequested.connect(self._on_playlist_context)
+        self._playlist_page.addTracksRequested.connect(self._on_playlist_add_tracks)
+        self._playlist_page.renameRequested.connect(
+            lambda: self._on_rename_playlist(self._selected_playlist_id)
+        )
+        self._playlist_page.deleteRequested.connect(
+            lambda: self._on_delete_playlist(self._selected_playlist_id)
+        )
+        self._playlist_page.playAllRequested.connect(self._on_playlist_play_all)
+
         self._now_page.associateRequested.connect(self.choose_lyrics_file)
         self._now_page.removeLyricsRequested.connect(self.disconnect_lyrics)
         self._now_page.favoriteToggled.connect(self._on_now_favorite)
+        self._now_page.addToPlaylistRequested.connect(self._show_add_to_playlist_menu)
         self._now_page.offsetStepRequested.connect(self.step_lyrics_offset)
         self._now_page.lineActivated.connect(self._on_line_activated)
         self._now_page.openLibraryRequested.connect(self.show_library)
@@ -211,6 +234,14 @@ class MainWindow(QMainWindow):
     @property
     def library_page(self) -> LibraryPage:
         return self._library_page
+
+    @property
+    def playlist_page(self) -> PlaylistPage:
+        return self._playlist_page
+
+    @property
+    def selected_playlist_id(self) -> str:
+        return self._selected_playlist_id
 
     @property
     def sidebar(self) -> Sidebar:
@@ -382,6 +413,7 @@ class MainWindow(QMainWindow):
         self._refresh_sidebar()
         self._apply_playing(self._playing)
         self._reconcile_current_with_library()
+        self._refresh_playlist_page()
         self._schedule_save()
 
         pending = self._pending_folder
@@ -669,7 +701,11 @@ class MainWindow(QMainWindow):
             finally:
                 self._syncing = False
             self._sidebar.set_active_folder(None)
-            self._sidebar.set_active_nav("favorites" if self._filter_mode == "favorites" else "library")
+            if self._selected_playlist_id:
+                self._sidebar.set_active_nav("playlist")
+                self._sidebar.set_active_playlist(self._selected_playlist_id)
+            else:
+                self._sidebar.set_active_nav("favorites" if self._filter_mode == "favorites" else "library")
         name = Path(candidate).name or candidate
         self._toast.show_message(
             f'Pasta "{name}" removida da biblioteca. Os arquivos continuam no disco.', "info", 3800
@@ -697,18 +733,36 @@ class MainWindow(QMainWindow):
         self._sidebar.set_counts(library_count, favorites_count)
         folders = [(folder, self._count_under(folder)) for folder in self._store.folders]
         self._sidebar.set_folders(folders)
-        self._sidebar.set_active_folder(self._library_page.current_folder_filter())
+        playlists = [
+            (playlist["id"], playlist["name"], len(playlist["tracks"]))
+            for playlist in self._store.playlists
+        ]
+        self._sidebar.set_playlists(playlists)
+        valid_ids = {playlist_id for playlist_id, _, _ in playlists}
+        if self._selected_playlist_id and self._selected_playlist_id not in valid_ids:
+            self._selected_playlist_id = ""
+        if self._selected_playlist_id:
+            self._sidebar.set_active_playlist(self._selected_playlist_id)
+        else:
+            self._sidebar.set_active_folder(self._library_page.current_folder_filter())
 
     # ------------------------------------------------------------ navegação
     def _show_library_page(self) -> None:
         self._stack.setCurrentWidget(self._library_page)
 
+    def _clear_playlist_selection(self) -> None:
+        if self._selected_playlist_id or self._sidebar._active_playlist:
+            self._selected_playlist_id = ""
+            self._sidebar.set_active_playlist(None)
+
     def show_library(self) -> None:
+        self._clear_playlist_selection()
         self._show_library_page()
         if not self._syncing:
             self._sidebar.set_active_nav("favorites" if self._filter_mode == "favorites" else "library")
 
     def show_now_playing(self) -> None:
+        self._clear_playlist_selection()
         self._stack.setCurrentWidget(self._now_page)
         self._sidebar.set_active_nav("now_playing")
 
@@ -717,6 +771,7 @@ class MainWindow(QMainWindow):
         self._sidebar.set_active_nav(key)
 
     def _on_nav(self, key: str) -> None:
+        self._clear_playlist_selection()
         if key == "now_playing":
             self.show_now_playing()
         elif key == "library":
@@ -749,6 +804,7 @@ class MainWindow(QMainWindow):
         self._sync_nav_to_filter()
 
     def _on_folder_selected(self, folder: str) -> None:
+        self._clear_playlist_selection()
         if folder:
             self._syncing = True
             try:
@@ -772,6 +828,502 @@ class MainWindow(QMainWindow):
         if self._syncing:
             return
         self._sync_nav_to_filter()
+
+    # ------------------------------------------------------------- playlists
+    def _resolve_playlist_entry(self, path: str | Path) -> Track | None:
+        """Resolve uma entrada de playlist sem remover faixas externas da fila atual."""
+        key = normalize_key(path)
+        known = self._tracks_by_key.get(key)
+        if known is not None:
+            return known
+        external = self._external_tracks.get(key)
+        if external is not None and not os.path.isfile(external.path):
+            external = None
+        if external is None:
+            candidate = absolute_path(path)
+            if not (os.path.isfile(candidate) and is_supported_audio(candidate)):
+                return None
+            try:
+                external = read_track(candidate)
+            except Exception:
+                return None
+        match = find_same_music(external, self._tracks)
+        if match is not None:
+            return match
+        self._external_tracks[key] = external
+        return external
+
+    def _playlist_tracks(self, playlist: dict) -> list[Track]:
+        tracks: list[Track] = []
+        seen: set[str] = set()
+        for raw in playlist.get("tracks", []):
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            track = self._resolve_playlist_entry(raw)
+            if track is None:
+                continue
+            key = normalize_key(track.path)
+            if key in seen:
+                continue
+            seen.add(key)
+            tracks.append(track)
+        return tracks
+
+    def _stored_playlist_path(self, playlist: dict, path: str | Path) -> str | None:
+        target = normalize_key(path)
+        raw_tracks = [str(item) for item in playlist.get("tracks", []) if isinstance(item, str)]
+        for raw in raw_tracks:
+            if normalize_key(raw) == target:
+                return raw
+        for raw in raw_tracks:
+            resolved = self._resolve_playlist_entry(raw)
+            if resolved is not None and normalize_key(resolved.path) == target:
+                return raw
+        return None
+
+    def _refresh_playlist_page(self, *, keep_scroll: bool = False) -> None:
+        playlist = (
+            self._store.get_playlist(self._selected_playlist_id)
+            if self._selected_playlist_id
+            else None
+        )
+        if playlist is None:
+            self._playlist_page.set_playlist(None, [])
+            return
+        tracks = self._playlist_tracks(playlist)
+        self._playlist_page.set_playlist(playlist, tracks, keep_scroll=keep_scroll)
+        self._playlist_page.set_favorite_keys(self._favorites)
+        self._playlist_page.set_lrc_states(self._lrc_states)
+        if self._current_track is not None:
+            self._playlist_page.set_active_track(self._current_track.path, self._playing)
+        else:
+            self._playlist_page.set_active_track(None, False)
+
+    def show_playlist(self, playlist_id: str) -> bool:
+        playlist = self._store.get_playlist(playlist_id)
+        if playlist is None:
+            self._toast.show_message("Playlist não encontrada.", "error", 2800)
+            return False
+        self._selected_playlist_id = playlist_id
+        self._sidebar.set_active_nav("playlist")
+        self._sidebar.set_active_playlist(playlist_id)
+        self._refresh_playlist_page()
+        self._stack.setCurrentWidget(self._playlist_page)
+        self._playlist_page.scroll_to_top()
+        return True
+
+    def _prompt_playlist_name(
+        self,
+        *,
+        title: str,
+        confirm_text: str,
+        initial: str = "",
+        ignore_id: str = "",
+    ) -> str | None:
+        ignore_name = ""
+        if ignore_id:
+            current = self._store.get_playlist(ignore_id)
+            if current is None:
+                return None
+            ignore_name = current["name"]
+        dialog = PlaylistNameDialog(
+            self,
+            title=title,
+            initial=initial,
+            confirm_text=confirm_text,
+            existing_names=[playlist["name"] for playlist in self._store.playlists],
+            ignore_name=ignore_name,
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            return dialog.name()
+        return None
+
+    def create_playlist(self, name: str, *, show: bool = False) -> dict | None:
+        if not isinstance(name, str) or not name.strip():
+            self._toast.show_message("Digite um nome para a playlist.", "error", 2800)
+            return None
+        playlist = self._store.create_playlist(name)
+        if playlist is None:
+            self._toast.show_message("Já existe uma playlist com esse nome.", "error", 2800)
+            return None
+        self._store.save()
+        self._refresh_sidebar()
+        if show:
+            self.show_playlist(playlist["id"])
+            self._toast.show_message(
+                f'Playlist “{playlist["name"]}” criada. Adicione músicas para começar.', "success", 3200
+            )
+        else:
+            self._toast.show_message(f'Playlist “{playlist["name"]}” criada.', "success", 2400)
+        return playlist
+
+    def _on_new_playlist(self) -> None:
+        name = self._prompt_playlist_name(
+            title="Nova playlist", confirm_text="Criar playlist"
+        )
+        if name:
+            self.create_playlist(name, show=True)
+
+    def rename_playlist(self, playlist_id: str, name: str) -> bool:
+        playlist = self._store.get_playlist(playlist_id)
+        if playlist is None:
+            self._toast.show_message("Playlist não encontrada.", "error", 2800)
+            return False
+        if not isinstance(name, str) or not name.strip():
+            self._toast.show_message("Digite um nome para a playlist.", "error", 2800)
+            return False
+        if self._store.playlist_name_exists(name, ignore_id=playlist_id):
+            self._toast.show_message("Já existe uma playlist com esse nome.", "error", 2800)
+            return False
+        if not self._store.rename_playlist(playlist_id, name):
+            return False
+        self._store.save()
+        self._refresh_sidebar()
+        if self._selected_playlist_id == playlist_id:
+            self._refresh_playlist_page(keep_scroll=True)
+        renamed = self._store.get_playlist(playlist_id)
+        final_name = renamed["name"] if renamed is not None else name.strip()
+        self._toast.show_message(f'Playlist renomeada para “{final_name}”.', "success", 2600)
+        return True
+
+    def _on_rename_playlist(self, playlist_id: str) -> None:
+        playlist = self._store.get_playlist(playlist_id)
+        if playlist is None:
+            return
+        name = self._prompt_playlist_name(
+            title="Renomear playlist",
+            confirm_text="Salvar nome",
+            initial=playlist["name"],
+            ignore_id=playlist_id,
+        )
+        if name is not None:
+            self.rename_playlist(playlist_id, name)
+
+    def delete_playlist(self, playlist_id: str) -> bool:
+        playlist = self._store.get_playlist(playlist_id)
+        if playlist is None:
+            return False
+        name = playlist["name"]
+        if not self._store.delete_playlist(playlist_id):
+            return False
+        self._store.save()
+        was_selected = self._selected_playlist_id == playlist_id
+        if was_selected:
+            self._selected_playlist_id = ""
+            self._sidebar.set_active_playlist(None)
+        self._refresh_sidebar()
+        if was_selected:
+            self.show_library()
+        self._toast.show_message(
+            f'Playlist “{name}” excluída. As músicas continuam no disco.', "info", 3800
+        )
+        return True
+
+    def _on_delete_playlist(self, playlist_id: str) -> None:
+        playlist = self._store.get_playlist(playlist_id)
+        if playlist is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Excluir playlist",
+            f'Excluir a playlist “{playlist["name"]}”?\nAs músicas e os arquivos não serão apagados.',
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer == QMessageBox.StandardButton.Yes:
+            self.delete_playlist(playlist_id)
+
+    def add_tracks_to_playlist(
+        self, playlist_id: str, paths: Iterable[str | Path]
+    ) -> int:
+        playlist = self._store.get_playlist(playlist_id)
+        if playlist is None:
+            self._toast.show_message("Playlist não encontrada.", "error", 2800)
+            return 0
+        raw_paths = [path for path in paths if path]
+        if not raw_paths:
+            return 0
+        valid: list[str] = []
+        for raw in raw_paths:
+            candidate = absolute_path(raw)
+            if os.path.isfile(candidate) and is_supported_audio(candidate):
+                valid.append(candidate)
+        if not valid:
+            self._toast.show_message("Arquivo de áudio não encontrado.", "error", 3000)
+            return 0
+
+        added = 0
+        last_title = ""
+        for candidate in valid:
+            resolved = self._resolve_playlist_entry(candidate)
+            if resolved is None:
+                continue
+            if self._store.add_to_playlist(playlist_id, resolved.path):
+                added += 1
+                last_title = resolved.title
+        if added:
+            self._store.save()
+            self._refresh_sidebar()
+            if self._selected_playlist_id == playlist_id:
+                self._refresh_playlist_page(keep_scroll=True)
+            if added == 1:
+                message = f'“{last_title}” adicionada à playlist “{playlist["name"]}”.'
+            else:
+                message = f'{added} músicas adicionadas à playlist “{playlist["name"]}”.'
+            self._toast.show_message(message, "success", 3000)
+            return added
+
+        if len(valid) == 1:
+            resolved = self._resolve_playlist_entry(valid[0])
+            title = resolved.title if resolved is not None else Path(valid[0]).stem
+            self._toast.show_message(
+                f'“{title}” já está na playlist “{playlist["name"]}”.', "info", 2800
+            )
+        else:
+            self._toast.show_message("As músicas escolhidas já estão na playlist.", "info", 2800)
+        return 0
+
+    def add_to_playlist(self, playlist_id: str, path: str | Path) -> bool:
+        return self.add_tracks_to_playlist(playlist_id, [path]) > 0
+
+    def remove_from_playlist(self, playlist_id: str, path: str | Path) -> bool:
+        playlist = self._store.get_playlist(playlist_id)
+        if playlist is None:
+            return False
+        stored = self._stored_playlist_path(playlist, path)
+        if stored is None:
+            self._toast.show_message("Essa música não está mais na playlist.", "info", 2400)
+            return False
+        track = self._lookup_track(stored) or self._lookup_track(path)
+        if track is None:
+            track = self._resolve_playlist_entry(stored)
+        title = track.title if track is not None else (Path(stored).stem or stored)
+        if not self._store.remove_from_playlist(playlist_id, stored):
+            return False
+        self._store.save()
+        self._refresh_sidebar()
+        if self._selected_playlist_id == playlist_id:
+            self._refresh_playlist_page(keep_scroll=True)
+        self._toast.show_message(
+            f'“{title}” removida da playlist “{playlist["name"]}”. As músicas continuam no disco.',
+            "info",
+            3200,
+        )
+        return True
+
+    def move_playlist_track(self, playlist_id: str, path: str | Path, delta: int) -> bool:
+        playlist = self._store.get_playlist(playlist_id)
+        if playlist is None:
+            return False
+        stored = self._stored_playlist_path(playlist, path)
+        if stored is None:
+            return False
+        if not self._store.move_playlist_track(playlist_id, stored, delta):
+            return False
+        self._store.save()
+        if self._selected_playlist_id == playlist_id:
+            self._refresh_playlist_page(keep_scroll=True)
+        return True
+
+    def play_playlist(self, playlist_id: str, start_path: str | Path | None = None) -> bool:
+        playlist = self._store.get_playlist(playlist_id)
+        if playlist is None:
+            self._toast.show_message("Playlist não encontrada.", "error", 2800)
+            return False
+        tracks = self._playlist_tracks(playlist)
+        if not tracks:
+            if playlist.get("tracks"):
+                self._toast.show_message(
+                    "As músicas desta playlist não foram encontradas no disco.", "error", 3600
+                )
+            else:
+                self._toast.show_message(
+                    "Essa playlist ainda não tem músicas. Adicione músicas primeiro.", "info", 3200
+                )
+            return False
+        index = 0
+        if start_path is not None:
+            stored = self._stored_playlist_path(playlist, start_path) or str(start_path)
+            resolved = self._resolve_playlist_entry(stored)
+            target_key = normalize_key(resolved.path) if resolved is not None else normalize_key(start_path)
+            index = next(
+                (
+                    position
+                    for position, track in enumerate(tracks)
+                    if normalize_key(track.path) == target_key
+                ),
+                0,
+            )
+        target = tracks[index]
+        context = [track.path for track in tracks]
+        return self.play_path(target.path, context=context, autoplay=True)
+
+    def _on_playlist_play(self, path: str) -> None:
+        if self._selected_playlist_id:
+            self.play_playlist(self._selected_playlist_id, start_path=path)
+
+    def _on_playlist_play_all(self) -> None:
+        if self._selected_playlist_id:
+            self.play_playlist(self._selected_playlist_id)
+
+    def _on_playlist_add_tracks(self) -> None:
+        playlist = (
+            self._store.get_playlist(self._selected_playlist_id)
+            if self._selected_playlist_id
+            else None
+        )
+        if playlist is None:
+            return
+        in_playlist = {normalize_key(track.path) for track in self._playlist_tracks(playlist)}
+        available = [
+            track for track in self._tracks if normalize_key(track.path) not in in_playlist
+        ]
+        if not available:
+            if self._tracks:
+                self._toast.show_message(
+                    "Todas as músicas da biblioteca já estão nesta playlist.", "info", 3200
+                )
+            else:
+                self._toast.show_message(
+                    "Sua biblioteca está vazia. Adicione uma pasta com músicas primeiro.",
+                    "info",
+                    3200,
+                )
+            return
+        dialog = PlaylistPickerDialog(
+            self, playlist_name=playlist["name"], tracks=available
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            selected = dialog.selected_paths()
+            if selected:
+                self.add_tracks_to_playlist(playlist["id"], selected)
+
+    # --------------------------------------------------- menus de playlist
+    def _fill_add_to_playlist_menu(self, menu: QMenu, actions: dict[str, object]) -> None:
+        for playlist in self._store.playlists:
+            action = menu.addAction(playlist["name"])
+            actions[f"add_to_playlist:{playlist['id']}"] = action
+        if self._store.playlists:
+            menu.addSeparator()
+        new_action = menu.addAction(
+            icons.icon("plus", theme.TEXT_SOFT, 14), "Nova playlist…"
+        )
+        actions["new_playlist"] = new_action
+
+    def _build_playlist_track_menu(
+        self, track: Track, playlist: dict, *, index: int, count: int
+    ) -> tuple[QMenu, dict[str, object]]:
+        favorite = self._store.is_favorite(track.path)
+        mapped = self._store.lrc_for(track.path)
+        has_manual = bool(mapped and os.path.isfile(mapped))
+
+        menu = QMenu(self)
+        actions: dict[str, object] = {}
+        actions["play"] = menu.addAction(icons.icon("play", theme.ACCENT, 14), "Tocar agora")
+        actions["favorite"] = menu.addAction(
+            icons.icon(
+                "heart-filled" if favorite else "heart",
+                "#FF9A8B" if favorite else theme.TEXT_SOFT,
+                14,
+            ),
+            "Remover das favoritas" if favorite else "Favoritar",
+        )
+        menu.addSeparator()
+        actions["move_up"] = menu.addAction(
+            icons.icon("chevron-up", theme.TEXT_SOFT if index > 0 else theme.FAINT, 14),
+            "Mover para cima",
+        )
+        actions["move_up"].setEnabled(index > 0)
+        actions["move_down"] = menu.addAction(
+            icons.icon("chevron-down", theme.TEXT_SOFT if index < count - 1 else theme.FAINT, 14),
+            "Mover para baixo",
+        )
+        actions["move_down"].setEnabled(0 <= index < count - 1)
+        actions["remove"] = menu.addAction(
+            icons.icon("x", theme.DANGER, 14), "Remover da playlist"
+        )
+        menu.addSeparator()
+        actions["associate"] = menu.addAction(
+            icons.icon("link", theme.TEXT_SOFT, 14), "Associar letra .lrc…"
+        )
+        if has_manual:
+            actions["disconnect"] = menu.addAction(
+                icons.icon("x", theme.DANGER, 14), "Desvincular letra"
+            )
+        menu.addSeparator()
+        actions["open_folder"] = menu.addAction(
+            icons.icon("folder", theme.TEXT_SOFT, 14), "Abrir pasta"
+        )
+        return menu, actions
+
+    def _on_playlist_context(self, path: str, global_pos: QPoint) -> None:
+        playlist = (
+            self._store.get_playlist(self._selected_playlist_id)
+            if self._selected_playlist_id
+            else None
+        )
+        track = self._lookup_track(path)
+        if playlist is None or track is None:
+            return
+        stored = self._stored_playlist_path(playlist, track.path)
+        stored_tracks = playlist.get("tracks", [])
+        index = (
+            next(
+                (
+                    position
+                    for position, item in enumerate(stored_tracks)
+                    if stored is not None and normalize_key(item) == normalize_key(stored)
+                ),
+                -1,
+            )
+            if stored is not None
+            else -1
+        )
+        menu, actions = self._build_playlist_track_menu(
+            track, playlist, index=index, count=len(stored_tracks)
+        )
+        chosen = menu.exec(global_pos)
+        if chosen is None:
+            return
+        for key, action in actions.items():
+            if chosen is action:
+                self._handle_playlist_context_choice(playlist["id"], track, key)
+                break
+
+    def _handle_playlist_context_choice(
+        self, playlist_id: str, track: Track, key: str
+    ) -> None:
+        if key == "play":
+            self.play_playlist(playlist_id, start_path=track.path)
+        elif key == "favorite":
+            self.toggle_favorite(track.path)
+        elif key == "move_up":
+            self.move_playlist_track(playlist_id, track.path, -1)
+        elif key == "move_down":
+            self.move_playlist_track(playlist_id, track.path, 1)
+        elif key == "remove":
+            self.remove_from_playlist(playlist_id, track.path)
+        elif key in ("associate", "disconnect", "open_folder"):
+            self._handle_track_context_choice(track, key)
+
+    def _build_add_to_playlist_menu(self) -> tuple[QMenu, dict[str, object]]:
+        menu = QMenu(self)
+        actions: dict[str, object] = {}
+        self._fill_add_to_playlist_menu(menu, actions)
+        return menu, actions
+
+    def _show_add_to_playlist_menu(self, global_pos: QPoint) -> None:
+        track = self._current_track
+        if track is None:
+            return
+        menu, actions = self._build_add_to_playlist_menu()
+        chosen = menu.exec(global_pos)
+        if chosen is None:
+            return
+        for key, action in actions.items():
+            if chosen is action:
+                self._handle_track_context_choice(track, key)
+                break
 
     # ---------------------------------------------------------------- faixas
     def _lookup_track(self, path: str | Path | None) -> Track | None:
@@ -806,6 +1358,7 @@ class MainWindow(QMainWindow):
         self._store.last_track = match.path
         self.setWindowTitle(f"{match.title} · Love Your Song")
         self._library_page.set_active_track(match.path, self._playing)
+        self._playlist_page.set_active_track(match.path, self._playing)
 
     def _track_for_path(self, path: str | Path, *, allow_read: bool = False) -> Track | None:
         key = normalize_key(path)
@@ -1041,8 +1594,10 @@ class MainWindow(QMainWindow):
         self._bar.set_playing(playing)
         if self._current_track is not None:
             self._library_page.set_active_track(self._current_track.path, playing)
+            self._playlist_page.set_active_track(self._current_track.path, playing)
         else:
             self._library_page.set_active_track(None, False)
+            self._playlist_page.set_active_track(None, False)
         if playing:
             if not self._tick_timer.isActive():
                 self._tick_timer.start()
@@ -1126,6 +1681,7 @@ class MainWindow(QMainWindow):
         else:
             self._favorites.discard(key)
         self._library_page.set_favorite_keys(self._favorites)
+        self._playlist_page.set_favorite_keys(self._favorites)
         self._refresh_sidebar()
         if self._current_track is not None and normalize_key(self._current_track.path) == key:
             self._bar.set_favorite(favorite)
@@ -1161,7 +1717,7 @@ class MainWindow(QMainWindow):
 
     def associate_lyrics(self, lrc_path: str | Path, track_path: str | Path | None = None) -> bool:
         track = (
-            self._track_for_path(track_path)
+            (self._track_for_path(track_path) or self._resolve_playlist_entry(track_path))
             if track_path is not None
             else self._current_track
         )
@@ -1186,6 +1742,7 @@ class MainWindow(QMainWindow):
         state = _lyrics_kind(lyrics)
         self._lrc_states[key] = state
         self._library_page.set_lrc_states(self._lrc_states)
+        self._playlist_page.set_lrc_states(self._lrc_states)
         self._last_lrc_dir = str(Path(candidate).parent)
 
         if self._current_track is not None and normalize_key(self._current_track.path) == key:
@@ -1216,6 +1773,7 @@ class MainWindow(QMainWindow):
             self._lrc_states[key] = kind
         self._offset_ms = int(self._store.lyrics_offset(track.path))
         self._library_page.set_lrc_states(self._lrc_states)
+        self._playlist_page.set_lrc_states(self._lrc_states)
         self._now_page.set_lyrics(self._lyrics, offset_ms=self._offset_ms, can_remove=False)
         self._bar.set_lyrics_state(kind)
         self._store.save()
@@ -1258,6 +1816,10 @@ class MainWindow(QMainWindow):
             icons.icon("heart-filled" if favorite else "heart", "#FF9A8B" if favorite else theme.TEXT_SOFT, 14),
             "Remover das favoritas" if favorite else "Favoritar",
         )
+        playlist_menu = menu.addMenu(
+            icons.icon("playlist", theme.TEXT_SOFT, 14), "Adicionar à playlist"
+        )
+        self._fill_add_to_playlist_menu(playlist_menu, actions)
         menu.addSeparator()
         actions["associate"] = menu.addAction(icons.icon("link", theme.TEXT_SOFT, 14), "Associar letra .lrc…")
         if has_manual:
@@ -1280,6 +1842,19 @@ class MainWindow(QMainWindow):
                 break
 
     def _handle_track_context_choice(self, track: Track, key: str) -> None:
+        if key.startswith("add_to_playlist:"):
+            playlist_id = key.split(":", 1)[1]
+            self.add_to_playlist(playlist_id, track.path)
+            return
+        if key == "new_playlist":
+            name = self._prompt_playlist_name(
+                title="Nova playlist", confirm_text="Criar e adicionar"
+            )
+            if name:
+                created = self.create_playlist(name, show=False)
+                if created is not None:
+                    self.add_to_playlist(created["id"], track.path)
+            return
         if key == "play":
             context = [t.path for t in self._library_page.visible_tracks()]
             self.play_path(track.path, context=context or None, autoplay=True)
@@ -1319,6 +1894,7 @@ class MainWindow(QMainWindow):
             else:
                 self._lrc_states.pop(norm, None)
             self._library_page.set_lrc_states(self._lrc_states)
+            self._playlist_page.set_lrc_states(self._lrc_states)
             self._store.save()
             self._toast.show_message("Letra desvinculada. O arquivo .lrc não foi apagado.", "info", 3200)
             return
@@ -1328,7 +1904,7 @@ class MainWindow(QMainWindow):
                 QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 
     def choose_lyrics_for(self, track_path: str) -> None:
-        track = self._track_for_path(track_path)
+        track = self._track_for_path(track_path) or self._resolve_playlist_entry(track_path)
         if track is None:
             return
         start_dir = self._last_lrc_dir or track.folder

@@ -1,6 +1,6 @@
 # Love Your Song
 
-Player de música **local e offline** para ouvir suas próprias músicas com carinho — com biblioteca, favoritas, fila, capas e letras `.lrc` sincronizadas em destaque. Interface em português do Brasil, na mesma família visual do LRC Studio.
+Player de música **local e offline** para ouvir suas próprias músicas com carinho — com biblioteca, favoritas, playlists, fila, capas e letras `.lrc` sincronizadas em destaque. Interface em português do Brasil, na mesma família visual do LRC Studio.
 
 ![Tela "Tocando agora" com letra sincronizada](docs/screenshots/now_playing.png)
 
@@ -10,6 +10,7 @@ Player de música **local e offline** para ouvir suas próprias músicas com car
 - **Biblioteca organizada:** adicione suas pastas de músicas (ou arraste-as para a janela), pesquise por título, artista ou álbum (ignorando acentos e maiúsculas), filtre por **Com letra / Sem letra / Favoritas** e por pasta.
 - **Abrir com:** abra uma música direto do Explorer (ou por linha de comando), toque na hora e navegue com anterior/próxima entre todas as músicas da mesma pasta; abra uma pasta e ela entra como atalho na barra lateral.
 - **Favoritas:** marque suas músicas preferidas pela lista, pela barra do player, pela tela "Tocando agora" ou pelo teclado.
+- **Playlists:** crie listas com nome próprio na barra lateral, adicione músicas da biblioteca ou abertas com "Abrir com", pesquise, reordene, remova e toque tudo na ordem escolhida — sem nunca apagar seus arquivos.
 - **Letras `.lrc` sincronizadas:** encontra automaticamente o `.lrc` que está ao lado do áudio, permite associar manualmente qualquer outro arquivo e destaca o verso atual com rolagem suave.
 - **Karaokê:** em arquivos com marcação de palavra (LRC aprimorado), a linha atual é preenchida progressivamente conforme a música.
 - **Ajuste fino do tempo:** adiante ou atrase a letra em passos de 0,1 s, com até ±30 s, e o ajuste fica salvo por música.
@@ -24,6 +25,8 @@ Player de música **local e offline** para ouvir suas próprias músicas com car
 | Primeiro uso | Tocando agora sem letra |
 | --- | --- |
 | ![Biblioteca vazia](docs/screenshots/library_empty.png) | ![Tocando agora sem letra](docs/screenshots/now_playing_no_lyrics.png) |
+
+![Playlist aberta com músicas, capa e reprodução em andamento](docs/screenshots/playlists.png)
 
 ## Como executar
 
@@ -70,9 +73,9 @@ Também funciona com `python love_your_song.py` ou dando dois cliques em `inicia
 
 1. Na primeira vez, clique em **Adicionar pasta de músicas** (ou arraste uma pasta para a janela) e escolha onde estão seus arquivos de áudio. Você pode adicionar quantas pastas quiser; tudo que estiver dentro delas entra na biblioteca.
 2. As músicas aparecem com capa, título, artista, álbum, duração e o estado da letra (um selo **LRC** em verde-menta para letras sincronizadas ou um selo discreto para letras sem sincronia).
-3. Use a **busca** no canto superior direito (por título, artista, álbum ou nome do arquivo) e os botões de filtro **Tudo / Favoritas / Com letra / Sem letra**. A barra lateral também navega entre **Tocando agora**, **Biblioteca**, **Favoritas** e cada pasta adicionada.
+3. Use a **busca** no canto superior direito (por título, artista, álbum ou nome do arquivo) e os botões de filtro **Tudo / Favoritas / Com letra / Sem letra**. A barra lateral também navega entre **Tocando agora**, **Biblioteca**, **Favoritas**, cada pasta adicionada e suas **playlists**.
 4. Clique em uma música para tocar. A faixa em reprodução ganha destaque dourado com um pequeno equalizador animado.
-5. Clique com o **botão direito** em qualquer música para: **Tocar agora**, **Favoritar / Remover das favoritas**, **Associar letra .lrc…**, **Desvincular letra** (quando há vínculo manual) e **Abrir pasta**.
+5. Clique com o **botão direito** em qualquer música para: **Tocar agora**, **Favoritar / Remover das favoritas**, **Adicionar à playlist**, **Associar letra .lrc…**, **Desvincular letra** (quando há vínculo manual) e **Abrir pasta**.
 6. Para remover uma pasta da biblioteca, clique com o botão direito nela na barra lateral e escolha **Remover pasta da biblioteca**. **Nenhum arquivo do seu computador é apagado** — a pasta só deixa de ser exibida.
 7. A **última música ouvida** é lembrada: ao abrir o app, ela já fica preparada no player (sem começar a tocar) com a letra carregada.
 
@@ -81,7 +84,7 @@ Também funciona com `python love_your_song.py` ou dando dois cliques em `inicia
 Depois de rodar o instalador (`instalar.bat`), o Love Your Song fica registrado para o seu usuário do Windows:
 
 - **Arquivo de música:** clique com o botão direito em um `.mp3`, `.flac`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.aac` ou `.wma` e escolha **Abrir com → Love Your Song** (ou **Abrir com Love Your Song** no menu de contexto). O app abre já tocando a música na tela "Tocando agora". Se o arquivo aberto for uma cópia de uma música que já está na biblioteca (mesmo título, artista e duração, mesmo em outra pasta), o app reconhece como a mesma música: mantém favorita, letra e destaque, e não duplica a entrada na biblioteca.
-- **Músicas da mesma pasta:** o app reconhece automaticamente todos os arquivos de áudio que estão **na mesma pasta** do arquivo aberto e monta a fila com eles, em ordem natural pelos nomes dos arquivos (ex.: `01`, `02`, ..., `10`). Use **anterior/próxima** (ou `Ctrl+←` / `Ctrl+→`) para passear pelas outras músicas da pasta. Letras `.lrc` ao lado de cada áudio e capas da pasta continuam funcionando, mesmo que a pasta não esteja na biblioteca. Subpastas não entram nessa fila, e músicas abertas de fora não são despejadas na lista da biblioteca.
+- **Músicas da mesma pasta:** o app reconhece automaticamente todos os arquivos de áudio que estão **na mesma pasta** do arquivo aberto e monta a fila com eles, em ordem natural pelos nomes dos arquivos (ex.: `01`, `02`, ..., `10`). Use **anterior/próxima** (ou `Ctrl+←` / `Ctrl+→`) para passear pelas outras músicas da pasta. Letras `.lrc` ao lado de cada áudio e capas da pasta continuam funcionando, mesmo que a pasta não esteja na biblioteca. Subpastas não entram nessa fila, e músicas abertas de fora não são despejadas na lista da biblioteca — mas podem ser adicionadas a playlists pelo botão **Adicionar à playlist** na tela "Tocando agora".
 - **Pasta:** clique com o botão direito em uma pasta e escolha **Abrir com Love Your Song**. Se ela ainda não estiver na biblioteca, é adicionada e passa a aparecer como entrada na barra lateral (**Pastas**), já selecionada; se já estiver, o app só seleciona o atalho existente, sem duplicar.
 - **Aplicativo padrão (opcional):** o app também aparece em **Configurações → Aplicativos → Aplicativos padrão** do Windows; se quiser, escolha o Love Your Song como padrão dos formatos suportados. O instalador não força a troca das associações que você já usa.
 - **Linha de comando:** funciona com o executável ou com o código-fonte, aceitando arquivos e pastas (inclusive vários caminhos):
@@ -121,6 +124,15 @@ O Love Your Song aceita letras **sincronizadas** (`[mm:ss.xx]`), **aprimoradas**
 
 Toque no coração na lista, na barra do player ou na tela "Tocando agora" (ou pressione `F`). O contador aparece na barra lateral, e o chip **Favoritas** na biblioteca mostra só as músicas marcadas. Se não houver nenhuma ainda, a lista explica como favoritar.
 
+### Playlists
+
+- **Criar:** clique no **+** ao lado de **PLAYLISTS** na barra lateral, ou use **Adicionar à playlist → Nova playlist…** no menu de contexto de uma música. O nome é validado (não pode ficar vazio nem repetir outro nome, ignorando maiúsculas e acentos).
+- **Abrir e organizar:** as playlists ficam na barra lateral com a contagem de músicas. Na página da playlist, use **Adicionar músicas** para escolher faixas da biblioteca numa lista pesquisável, a busca para filtrar e **Tocar tudo** para começar do início.
+- **Adicionar rápido:** no menu de contexto da biblioteca ou da playlist, escolha **Adicionar à playlist** e selecione a playlist (ou crie uma nova). Na tela **Tocando agora**, o botão **Adicionar à playlist** faz o mesmo com a música atual — inclusive uma faixa aberta com "Abrir com" que não está na biblioteca.
+- **Reordenar e remover:** clique com o botão direito em uma música da playlist para **Tocar agora**, **Favoritar**, **Mover para cima / Mover para baixo**, **Remover da playlist**, **Associar letra .lrc…**, **Desvincular letra** e **Abrir pasta**. A ordem é salva automaticamente.
+- **Reprodução:** tocar uma faixa ou **Tocar tudo** monta a fila na ordem da playlist, respeitando **Aleatório** e **Repetição**. Músicas adicionadas da biblioteca ou abertas de fora continuam sem entrar na biblioteca; se um arquivo sumir ou for movido, o caminho fica guardado e a faixa é ignorada até o arquivo voltar.
+- **Renomear e excluir:** use os ícones de lápis/lixeira no topo da playlist ou clique com o botão direito no nome na barra lateral. **Excluir uma playlist nunca apaga músicas nem arquivos do computador**; a lista apenas deixa de existir.
+
 ## Atalhos de teclado
 
 Os atalhos valem quando o foco não está no campo de busca:
@@ -150,14 +162,14 @@ Os atalhos valem quando o foco não está no campo de busca:
 ## Onde ficam os seus dados
 
 - Tudo fica num único JSON local: `%APPDATA%\LoveYourSong\store.json` no Windows (`~/.config/love-your-song/store.json` no Linux).
-- Ele guarda: pastas da biblioteca, favoritas, vínculos manuais de letras `.lrc`, ajustes de tempo, volume, repetição/aleatório, última música ouvida e o cache da varredura.
+- Ele guarda: pastas da biblioteca, playlists e sua ordem de músicas, favoritas, vínculos manuais de letras `.lrc`, ajustes de tempo, volume, repetição/aleatório, última música ouvida e o cache da varredura.
 - A gravação é atômica (arquivo temporário + substituição), evitando um `store.json` pela metade em caso de erro.
 - Para testes ou para levar seus dados em outra pasta, defina a variável de ambiente `LOVE_YOUR_SONG_DATA` apontando para uma pasta; o arquivo será gravado lá dentro.
 - **Privacidade:** o app não acessa a rede, não envia telemetria e não modifica nem move seus arquivos de música ou letras.
 
 ## Testes
 
-O projeto tem **63 testes automatizados** (núcleo, biblioteca, armazenamento, fila, letras `.lrc` e interface com player simulado):
+O projeto tem **74 testes automatizados** (núcleo, biblioteca, armazenamento, fila, letras `.lrc`, playlists e interface com player simulado):
 
 ```powershell
 cd love-your-song
@@ -190,14 +202,15 @@ love-your-song/
 │  │  ├─ util.py            # texto, tempos, normalização de caminhos
 │  │  ├─ lrc.py             # leitura de .lrc (simples, sincronizado e aprimorado)
 │  │  ├─ library.py         # etiquetas, capas embutidas/da pasta e varredura
-│  │  ├─ store.py           # preferências e dados em JSON com gravação atômica
+│  │  ├─ store.py           # preferências, playlists e dados em JSON com gravação atômica
 │  │  └─ queue.py           # fila de reprodução (aleatório e repetição)
 │  └─ ui/                   # interface PySide6
 │     ├─ main_window.py     # orquestração, atalhos, arrastar/soltar, persistência
 │     ├─ now_playing.py     # tela "Tocando agora" com capa e letras
 │     ├─ lyrics_view.py     # painel de letras pintado (destaque, rolagem, karaokê)
 │     ├─ library_page.py    # biblioteca (busca, filtros, lista, estados vazios)
-│     ├─ sidebar.py         # navegação lateral e pastas
+│     ├─ playlist_page.py   # página da playlist, diálogo de nome e seletor de músicas
+│     ├─ sidebar.py         # navegação lateral, pastas e playlists
 │     ├─ player_bar.py      # barra inferior do player
 │     ├─ audio.py           # AudioPlayer sobre QMediaPlayer
 │     ├─ scanner.py         # varredura da biblioteca em segundo plano

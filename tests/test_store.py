@@ -14,6 +14,7 @@ def test_defaults_when_file_missing(tmp_path: Path) -> None:
     assert store.shuffle is False
     assert store.lrc_map == {}
     assert store.favorites == []
+    assert store.playlists == []
 
 
 def test_roundtrip_save_and_load(tmp_path: Path) -> None:
@@ -111,3 +112,85 @@ def test_set_lrc_none_removes_mapping(tmp_path: Path) -> None:
     store.set_lrc(audio, tmp_path / "a.lrc")
     store.set_lrc(audio, None)
     assert store.lrc_for(audio) == ""
+
+
+def test_playlists_crud_order_and_persistence(tmp_path: Path) -> None:
+    path = tmp_path / "store.json"
+    store = Store(path)
+    assert store.playlists == []
+    assert store.create_playlist("   ") is None
+    rock = store.create_playlist("  Rock   Clássico  ")
+    assert rock is not None and rock["name"] == "Rock Clássico"
+    assert rock["tracks"] == []
+    assert store.create_playlist("rock classico") is None  # ignora caixa/acento
+    foco = store.create_playlist("Foco")
+    assert foco is not None
+    assert len(store.playlists) == 2
+
+    a, b, c = (tmp_path / name for name in ("a.mp3", "b.mp3", "c.mp3"))
+    for audio in (a, b, c):
+        audio.write_bytes(b"")
+    pid = rock["id"]
+    assert store.add_to_playlist(pid, a) is True
+    assert store.add_to_playlist(pid, a) is False  # já está na playlist
+    assert store.add_to_playlist(pid, b) is True
+    assert store.add_to_playlist(pid, c) is True
+    assert store.get_playlist(pid)["tracks"] == [
+        str(a.resolve()),
+        str(b.resolve()),
+        str(c.resolve()),
+    ]
+
+    assert store.move_playlist_track(pid, b, -1) is True
+    assert store.get_playlist(pid)["tracks"] == [
+        str(b.resolve()),
+        str(a.resolve()),
+        str(c.resolve()),
+    ]
+    assert store.move_playlist_track(pid, b, -1) is False  # já é a primeira
+    assert store.move_playlist_track(pid, c, 1) is False  # já é a última
+    assert store.move_playlist_track(pid, tmp_path / "nao.mp3", 1) is False
+    assert store.remove_from_playlist(pid, a) is True
+    assert store.remove_from_playlist(pid, a) is False
+    assert store.get_playlist(pid)["tracks"] == [str(b.resolve()), str(c.resolve())]
+
+    assert store.rename_playlist(pid, "  ") is False
+    assert store.rename_playlist(pid, "Foco") is False
+    assert store.rename_playlist("nao-existe", "Outra") is False
+    assert store.rename_playlist(pid, "Para Viajar") is True
+    assert store.rename_playlist(pid, "para viajar") is True  # mesmo nome, sem conflito
+    assert store.save() is True
+
+    loaded = Store(path)
+    assert loaded.playlists == [
+        {"id": pid, "name": "para viajar", "tracks": [str(b.resolve()), str(c.resolve())]},
+        {"id": foco["id"], "name": "Foco", "tracks": []},
+    ]
+    assert loaded.delete_playlist(pid) is True
+    assert loaded.delete_playlist(pid) is False
+    assert [item["name"] for item in loaded.playlists] == ["Foco"]
+
+
+def test_playlists_load_sanitizes_corrupt_entries(tmp_path: Path) -> None:
+    path = tmp_path / "store.json"
+    audio = tmp_path / "a.mp3"
+    path.write_text(
+        json.dumps(
+            {
+                "playlists": [
+                    "lixo",
+                    {"id": "", "name": "Sem id", "tracks": []},
+                    {"id": "p1", "name": "  Boa  ", "tracks": [str(audio), str(audio), 3, ""]},
+                    {"id": "p1", "name": "Duplicada", "tracks": []},
+                    {"id": "p2", "name": "   ", "tracks": []},
+                    {"id": "p3", "name": "Sem trilhas", "tracks": "nope"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = Store(path)
+    assert store.playlists == [
+        {"id": "p1", "name": "Boa", "tracks": [str(audio.resolve())]},
+        {"id": "p3", "name": "Sem trilhas", "tracks": []},
+    ]
