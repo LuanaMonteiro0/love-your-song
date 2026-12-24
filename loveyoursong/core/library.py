@@ -249,6 +249,52 @@ class ScanResult:
     missing_files: int = 0
 
 
+def same_music(first: Track, second: Track) -> bool:
+    """Reconhece a mesma música em cópias diferentes (caminhos diferentes).
+
+    Compara título, artista e duração normalizados; é o caso comum de quem tem
+    o mesmo álbum em duas pastas. Cópias com etiquetas ligeiramente diferentes
+    (por exemplo, acentos ou maiúsculas no álbum) continuam sendo reconhecidas.
+    """
+    if _cache_key(first.path) == _cache_key(second.path):
+        return True
+    title_a = normalize_text(first.title)
+    title_b = normalize_text(second.title)
+    if not title_a or title_a != title_b:
+        return False
+    if normalize_text(first.artist) != normalize_text(second.artist):
+        return False
+    if first.duration_ms > 0 and second.duration_ms > 0:
+        return abs(int(first.duration_ms) - int(second.duration_ms)) <= 1500
+    album_a = normalize_text(first.album)
+    album_b = normalize_text(second.album)
+    return bool(album_a) and album_a == album_b
+
+
+def find_same_music(track: Track, candidates: Iterable[Track]) -> Track | None:
+    """Procura em ``candidates`` a faixa que representa a mesma música de ``track``."""
+    best: Track | None = None
+    best_score: int | None = None
+    album_norm = normalize_text(track.album)
+    stem = Path(track.path).stem.casefold()
+    for candidate in candidates:
+        if not same_music(track, candidate):
+            continue
+        if _cache_key(track.path) == _cache_key(candidate.path):
+            return candidate
+        score = 0
+        if album_norm and album_norm == normalize_text(candidate.album):
+            score += 4
+        if track.size and track.size == candidate.size:
+            score += 2
+        if Path(candidate.path).stem.casefold() == stem:
+            score += 1
+        if best_score is None or score > best_score:
+            best = candidate
+            best_score = score
+    return best
+
+
 def scan_folders(
     folders: Iterable[str | Path],
     cache: dict[str, dict] | None = None,

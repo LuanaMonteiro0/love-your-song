@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.library import Track, is_supported_audio, read_track
+from ..core.library import Track, find_same_music, is_supported_audio, read_track
 from ..core.lrc import Lyrics, find_sidecar_lrc, load_lyrics, looks_like_lrc
 from ..core.queue import PlayQueue
 from ..core.store import REPEAT_MODES, Store, absolute_path, normalize_key
@@ -83,6 +83,7 @@ class MainWindow(QMainWindow):
         self._scan_thread: LibraryScanThread | None = None
         self._pending_folder = ""
         self._external_tracks: dict[str, Track] = {}
+        self._session_library_keys: set[str] = set()
         self._pending_open_paths: list[str] = [str(path) for path in (open_paths or []) if str(path)]
         self._title_bar_applied = False
         self._last_lrc_dir = ""
@@ -252,10 +253,49 @@ class MainWindow(QMainWindow):
         return self._offset_ms
 
     # -------------------------------------------------------- inicialização
+    def _preload_cached_library(self) -> None:
+        """Usa o cache da varredura para reconhecer músicas já conhecidas antes da varredura."""
+        folders = [normalize_key(folder) for folder in self._store.folders]
+        if not folders:
+            return
+        tracks: list[Track] = []
+        seen: set[str] = set()
+        for raw_key, data in self._store.scan_cache.items():
+            if not isinstance(data, dict):
+                continue
+            key = normalize_key(raw_key)
+            if key in seen:
+                continue
+            under = False
+            for folder_key in folders:
+                try:
+                    if os.path.commonpath([key, folder_key]) == folder_key:
+                        under = True
+                        break
+                except ValueError:
+                    continue
+            if not under:
+                continue
+            try:
+                track = Track.from_dict(data)
+            except Exception:
+                continue
+            if not os.path.isfile(track.path):
+                continue
+            seen.add(key)
+            tracks.append(track)
+        if not tracks:
+            return
+        tracks.sort(key=lambda track: natural_key(track.title or Path(track.path).stem))
+        self._tracks = tracks
+        self._tracks_by_key = {normalize_key(track.path): track for track in tracks}
+
     def _startup(self) -> None:
-        self._refresh_sidebar()
         pending = list(self._pending_open_paths)
         self._pending_open_paths = []
+        if pending and self._store.folders:
+            self._preload_cached_library()
+        self._refresh_sidebar()
         if pending:
             self.handle_open_paths(pending)
             if self._store.folders and self._scan_thread is None:
@@ -313,7 +353,16 @@ class MainWindow(QMainWindow):
             key: track for key, track in self._external_tracks.items() if key not in scanned_keys
         }
         self._external_tracks = kept_external
-        self._tracks = scanned_tracks + list(kept_external.values())
+        self._session_library_keys = {
+            key for key in self._session_library_keys if key in kept_external
+        }
+        # Faixas abertas fora da biblioteca (Abrir com) ficam só na fila, sem
+        # duplicar a biblioteca; as arrastadas para a janela continuam visíveis
+        # nesta sessão, como antes.
+        session_extra = [
+            kept_external[key] for key in self._session_library_keys if key in kept_external
+        ]
+        self._tracks = scanned_tracks + session_extra
         self._tracks.sort(key=lambda track: natural_key(track.title or Path(track.path).stem))
         self._tracks_by_key = {normalize_key(track.path): track for track in self._tracks}
         self._lrc_states = {
@@ -321,7 +370,7 @@ class MainWindow(QMainWindow):
             for key, info in lrc_files.items()
             if isinstance(info, dict) and info.get("state") in ("synced", "plain")
         }
-        for key in kept_external:
+        for key in self._session_library_keys:
             if key in old_lrc_states:
                 self._lrc_states[key] = old_lrc_states[key]
         self._store.set_scan_cache(scan.cache)
@@ -332,6 +381,7 @@ class MainWindow(QMainWindow):
         self._library_page.set_lrc_states(self._lrc_states)
         self._refresh_sidebar()
         self._apply_playing(self._playing)
+        self._reconcile_current_with_library()
         self._schedule_save()
 
         pending = self._pending_folder
@@ -447,21 +497,42 @@ class MainWindow(QMainWindow):
         self._refresh_sidebar()
         return True
 
+    def _resolve_open_track(self, path: str | Path) -> Track | None:
+        """Resolve um arquivo aberto para a faixa da biblioteca equivalente, se existir."""
+        key = normalize_key(path)
+        known = self._tracks_by_key.get(key)
+        if known is not None:
+            return known
+        external = self._external_tracks.get(key)
+        if external is None:
+            candidate = absolute_path(path)
+            if not (os.path.isfile(candidate) and is_supported_audio(candidate)):
+                return None
+            external = read_track(candidate)
+        match = find_same_music(external, self._tracks)
+        if match is not None:
+            self._external_tracks.pop(key, None)
+            return match
+        self._external_tracks[key] = external
+        return external
+
     def _sibling_tracks(self, folder: str | Path) -> list[Track]:
-        """Todas as músicas de áudio diretamente na pasta, em ordem natural por título."""
+        """Músicas de áudio diretamente na pasta, em ordem natural dos arquivos."""
         try:
-            entries = [
-                entry
-                for entry in Path(folder).iterdir()
-                if entry.is_file() and is_supported_audio(entry)
-            ]
+            entries = sorted(
+                (
+                    entry
+                    for entry in Path(folder).iterdir()
+                    if entry.is_file() and is_supported_audio(entry)
+                ),
+                key=lambda entry: natural_key(entry.name),
+            )
         except OSError:
             return []
-        entries.sort(key=lambda entry: natural_key(entry.name))
         tracks: list[Track] = []
         seen: set[str] = set()
         for entry in entries:
-            track = self._track_for_path(entry, allow_read=True)
+            track = self._resolve_open_track(entry)
             if track is None:
                 continue
             key = normalize_key(track.path)
@@ -469,12 +540,6 @@ class MainWindow(QMainWindow):
                 continue
             seen.add(key)
             tracks.append(track)
-        tracks.sort(
-            key=lambda track: (
-                natural_key(track.title or Path(track.path).stem),
-                natural_key(Path(track.path).name),
-            )
-        )
         return tracks
 
     def open_audio_files(self, paths: Iterable[str | Path] | str | Path) -> bool:
@@ -503,28 +568,21 @@ class MainWindow(QMainWindow):
         same_folder = all(
             normalize_key(Path(item).parent) == target_folder for item in files
         )
-        before_external = set(self._external_tracks)
         if same_folder:
             queue_tracks = self._sibling_tracks(Path(target).parent)
         else:
             queue_tracks = []
             for item in files:
-                track = self._track_for_path(item, allow_read=True)
+                track = self._resolve_open_track(item)
                 if track is not None:
                     queue_tracks.append(track)
 
-        target_track = self._track_for_path(target, allow_read=True)
+        target_track = self._resolve_open_track(target)
         if target_track is None:
             return False
         target_key = normalize_key(target_track.path)
         if target_key not in {normalize_key(track.path) for track in queue_tracks}:
             queue_tracks.insert(0, target_track)
-
-        if set(self._external_tracks) != before_external:
-            self._library_page.set_tracks(self._tracks)
-            self._library_page.set_favorite_keys(self._favorites)
-            self._library_page.set_lrc_states(self._lrc_states)
-            self._refresh_sidebar()
 
         queue_paths = [track.path for track in queue_tracks]
         start_index = next(
@@ -716,17 +774,54 @@ class MainWindow(QMainWindow):
         self._sync_nav_to_filter()
 
     # ---------------------------------------------------------------- faixas
+    def _lookup_track(self, path: str | Path | None) -> Track | None:
+        if not path:
+            return None
+        key = normalize_key(path)
+        track = self._tracks_by_key.get(key)
+        if track is not None:
+            return track
+        external = self._external_tracks.get(key)
+        if external is None:
+            return None
+        match = find_same_music(external, self._tracks)
+        if match is not None:
+            return match
+        return external
+
+    def _reconcile_current_with_library(self) -> None:
+        """Se a música aberta de fora é a mesma de uma faixa da biblioteca, adota a da biblioteca."""
+        track = self._current_track
+        if track is None or normalize_key(track.path) in self._tracks_by_key:
+            return
+        match = find_same_music(track, self._tracks)
+        if match is None:
+            return
+        self._current_track = match
+        favorite = self._store.is_favorite(match.path)
+        self._now_page.set_track(match)
+        self._now_page.set_favorite(favorite)
+        self._bar.set_track(match)
+        self._bar.set_favorite(favorite)
+        self._store.last_track = match.path
+        self.setWindowTitle(f"{match.title} · Love Your Song")
+        self._library_page.set_active_track(match.path, self._playing)
+
     def _track_for_path(self, path: str | Path, *, allow_read: bool = False) -> Track | None:
         key = normalize_key(path)
         track = self._tracks_by_key.get(key)
         if track is not None:
             return track
         if allow_read:
+            existing = self._external_tracks.get(key)
+            if existing is not None:
+                return existing
             candidate = absolute_path(path)
             if os.path.isfile(candidate) and is_supported_audio(candidate):
                 track = read_track(candidate)
                 key = normalize_key(track.path)
                 self._external_tracks[key] = track
+                self._session_library_keys.add(key)
                 self._tracks.append(track)
                 self._tracks_by_key[key] = track
                 lyrics, _, _ = self._load_lyrics_for(track)
@@ -751,7 +846,8 @@ class MainWindow(QMainWindow):
             return False
         items = [absolute_path(item) for item in (context or [])]
         target_key = normalize_key(track.path)
-        items = [item for item in items if normalize_key(item) in self._tracks_by_key]
+        known_keys = set(self._tracks_by_key) | set(self._external_tracks)
+        items = [item for item in items if normalize_key(item) in known_keys]
         if target_key not in {normalize_key(item) for item in items}:
             items = [item.path for item in self._tracks]
         if target_key not in {normalize_key(item) for item in items}:
@@ -851,11 +947,11 @@ class MainWindow(QMainWindow):
             return
         target = self._queue.next(manual=manual)
         attempts = 0
-        while target is not None and normalize_key(target) not in self._tracks_by_key and attempts < self._queue.count:
+        while target is not None and self._lookup_track(target) is None and attempts < self._queue.count:
             attempts += 1
             self._queue.remove(target)
             target = self._queue.next(manual=manual)
-        track = self._tracks_by_key.get(normalize_key(target)) if target else None
+        track = self._lookup_track(target)
         if track is None:
             if manual:
                 self._toast.show_message("Fim da fila.", "info", 2000)
@@ -874,7 +970,7 @@ class MainWindow(QMainWindow):
             self._seek_to(0)
             return
         target = self._queue.previous()
-        track = self._tracks_by_key.get(normalize_key(target)) if target else None
+        track = self._lookup_track(target)
         if track is None:
             self._seek_to(0)
             return

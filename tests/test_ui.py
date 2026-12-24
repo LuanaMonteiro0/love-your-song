@@ -1014,13 +1014,12 @@ def test_open_audio_file_queues_siblings_and_navigates(make_window, library):
     assert window.is_playing()
     assert window._stack.currentWidget() is window.now_page
     assert window.sidebar.current_nav() == "now_playing"
-    # Letra ao lado do arquivo aberto veio junto; as irmãs também foram reconhecidas.
+    # Letra ao lado do arquivo aberto veio junto.
     assert window.current_lyrics() is not None and window.current_lyrics().synced
     assert window.bar._lyrics_button.text() == "  Letra LRC"
-    assert normalize_key(beta) in window.lrc_states
-    assert normalize_key(gamma) in window.lrc_states
-    assert {t.title for t in window.tracks} == {"Alfa", "Beta", "Gama"}
-    assert window.library_page.visible_count() == 3
+    # Faixas abertas de fora ficam só na fila: não poluem a biblioteca.
+    assert window.tracks == []
+    assert window.library_page.visible_count() == 0
 
     # Navegar para os lados dentro da fila da pasta.
     window.next_track(manual=True)
@@ -1052,8 +1051,8 @@ def test_open_audio_file_keeps_queue_after_library_scan(qapp, make_window, tmp_p
     run_scan(qapp, window)
     assert window.current_track is not None and window.current_track.title == "Um"
     assert window.is_playing()
-    assert len(window.tracks) == 5
-    assert {t.title for t in window.tracks} == {"Alfa", "Beta", "Gama", "Um", "Vinte"}
+    assert len(window.tracks) == 3
+    assert {t.title for t in window.tracks} == {"Alfa", "Beta", "Gama"}
 
     window.next_track(manual=True)
     assert window.current_track.title == "Vinte"
@@ -1116,3 +1115,118 @@ def test_handle_open_paths_invalid_and_unsupported(make_window, tmp_path):
     assert window.current_track is not None and window.current_track.title == "Única"
     assert window.is_playing()
     assert [Path(p).name for p in window.queue.items] == ["Única.mp3"]
+    assert window.tracks == [] and window.library_page.visible_count() == 0
+
+
+def test_open_audio_file_siblings_follow_natural_filename_order(make_window, tmp_path):
+    folder = tmp_path / "ordem"
+    folder.mkdir()
+    # Os títulos das etiquetas estão fora da ordem das faixas; a fila deve seguir os arquivos.
+    write_mp3_with_tags(folder / "01 - Zeta.mp3", title="Zeta", artist="Banda")
+    segundo = write_mp3_with_tags(folder / "02 - Alfa.mp3", title="Alfa", artist="Banda")
+    terceiro = write_mp3_with_tags(folder / "10 - Meio.mp3", title="Meio", artist="Banda")
+    primeiro = folder / "01 - Zeta.mp3"
+    window, store, player = make_window()
+
+    window.handle_open_paths([str(segundo)])
+    assert [Path(p).name for p in window.queue.items] == [
+        "01 - Zeta.mp3",
+        "02 - Alfa.mp3",
+        "10 - Meio.mp3",
+    ]
+    assert window.queue.current_index == 1
+    assert window.current_track.title == "Alfa"
+    assert window.is_playing()
+    window.next_track(manual=True)
+    assert window.current_track.title == "Meio"
+    assert player.loaded == absolute_path(terceiro)
+    window.previous_track()
+    window.previous_track()
+    assert window.current_track.title == "Zeta"
+    assert player.loaded == absolute_path(primeiro)
+
+
+def test_open_audio_file_recognizes_same_music_copy_in_library(make_window, tmp_path, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    alfa, beta, gama = files
+    window.toggle_favorite(beta)
+
+    # Outra cópia do mesmo álbum, em outra pasta, com nomes de arquivo e álbum de etiqueta diferentes.
+    copia = tmp_path / "Brothers of Metal - Prophecy of Ragnarok (2017)"
+    copia.mkdir()
+    write_mp3_with_tags(copia / "01 - Alfa.mp3", title="Alfa", artist="Artista Um", album="Álbum Um")
+    beta_copia = write_mp3_with_tags(
+        copia / "02 - Beta.mp3", title="Beta", artist="Artista Dois", album="Outro Nome"
+    )
+    write_mp3_with_tags(copia / "03 - Gama.mp3", title="Gama", artist="Artista Três", album="Álbum Três")
+
+    window.handle_open_paths([str(beta_copia)])
+
+    # O app reconhece a cópia como a mesma música já existente na biblioteca.
+    assert window.current_track is not None
+    assert normalize_key(window.current_track.path) == normalize_key(beta)
+    assert player.loaded == absolute_path(beta)
+    assert window.is_playing()
+    assert window.queue.current == absolute_path(beta)
+    assert [Path(p).name for p in window.queue.items] == [
+        "01 - Alfa.mp3",
+        "02 - Beta.mp3",
+        "03 - Gama.mp3",
+    ]
+    assert window.queue.current_index == 1
+    # Nada de duplicatas na biblioteca; favorita, letra e destaque continuam valendo.
+    assert len(window.tracks) == 3
+    assert window.library_page.visible_count() == 3
+    assert window.library_page.delegate.playing_key == normalize_key(beta)
+    assert window.library_page.delegate.playing is True
+    assert window.bar._favorite_button.is_active() is True
+    assert window.now_page._fav_button.isChecked() is True
+    assert window.current_lyrics() is not None and window.current_lyrics().synced
+    assert window._external_tracks == {}
+    assert store.folders == [absolute_path(folder)]
+
+
+def test_startup_open_copy_uses_cached_library_before_scan(qapp, tmp_path, library):
+    folder, files = library
+    alfa, beta, gama = files
+    store_path = tmp_path / "shared" / "store.json"
+    store = Store(store_path)
+    store.add_folder(str(folder))
+    player = FakePlayer()
+    first_window = MainWindow(store, player=player, autostart=False)
+    first_window.show()
+    run_scan(qapp, first_window)
+    first_window.toggle_favorite(beta)
+    first_window._save_now()
+    first_window.close()
+    qapp.processEvents()
+
+    copia = tmp_path / "copia"
+    copia.mkdir()
+    beta_copia = write_mp3_with_tags(copia / "02 - Beta.mp3", title="Beta", artist="Artista Dois")
+
+    store2 = Store(store_path)
+    assert store2.scan_cache
+    player2 = FakePlayer()
+    window = MainWindow(store2, player=player2, autostart=False, open_paths=[beta_copia])
+    window.show()
+    try:
+        window._startup()
+        # Já reconheceu a cópia pela biblioteca em cache, antes mesmo da varredura terminar.
+        assert window.current_track is not None
+        assert normalize_key(window.current_track.path) == normalize_key(beta)
+        assert player2.loaded == absolute_path(beta)
+        assert window.is_playing()
+        run_scan(qapp, window)
+        assert len(window.tracks) == 3
+        assert window.library_page.visible_count() == 3
+        assert normalize_key(window.current_track.path) == normalize_key(beta)
+        assert window.library_page.delegate.playing_key == normalize_key(beta)
+        assert window.bar._favorite_button.is_active() is True
+    finally:
+        window._save_timer.stop()
+        window._tick_timer.stop()
+        window.close()
+        qapp.processEvents()

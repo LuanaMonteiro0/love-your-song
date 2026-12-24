@@ -7,9 +7,11 @@ from conftest import write_mp3_with_tags, write_wav
 from loveyoursong.core.library import (
     Track,
     find_folder_cover,
+    find_same_music,
     is_supported_audio,
     read_cover_art,
     read_track,
+    same_music,
     scan_folders,
 )
 
@@ -92,6 +94,49 @@ def test_scan_folders_recursive_cache_and_changes(tmp_path: Path) -> None:
     dup = scan_folders([folder, sub], changed.cache)
     assert len(dup.tracks) == 2
     assert scan_folders([tmp_path / "nao-existe"]).tracks == []
+
+
+def test_same_music_matches_copies_by_tags_and_duration() -> None:
+    base = Track(
+        path="C:/a/07. Tyr.mp3",
+        title="Tyr",
+        artist="Brothers of Metal",
+        album="Prophecy Of Ragnarok",
+        duration_ms=215_563,
+        size=100,
+    )
+    copia = Track(
+        path="D:/b/07 - Tyr.mp3",
+        title="Tyr",
+        artist="brothers of metal",
+        album="Prophecy of Ragnarök",
+        duration_ms=215_700,
+        size=200,
+    )
+    assert same_music(base, copia)
+    assert not same_music(
+        base, Track(path="D:/b/outra.mp3", title="Outra", artist="Brothers of Metal", duration_ms=215_563)
+    )
+    assert not same_music(
+        base, Track(path="D:/b/outra.mp3", title="Tyr", artist="Outra Banda", duration_ms=215_563)
+    )
+    assert not same_music(
+        base, Track(path="D:/b/live.mp3", title="Tyr", artist="Brothers of Metal", duration_ms=240_000)
+    )
+    # Sem duração em uma das cópias, exige álbum igual para não juntar músicas diferentes.
+    sem_duracao = Track(path="D:/b/x.mp3", title="Tyr", artist="Brothers of Metal", album="Prophecy Of Ragnarok")
+    assert same_music(base, sem_duracao)
+    assert not same_music(sem_duracao, Track(path="D:/b/y.mp3", title="Tyr", artist="Brothers of Metal", album="Outro"))
+
+    # Em empate, prefere a cópia com álbum normalizado igual.
+    outra_edicao = Track(
+        path="D:/c/Tyr.mp3",
+        title="Tyr",
+        artist="Brothers of Metal",
+        album="Outro",
+        duration_ms=215_563,
+    )
+    assert find_same_music(base, [outra_edicao, copia]) == copia
 
 
 def test_track_roundtrip_dict() -> None:

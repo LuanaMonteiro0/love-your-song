@@ -80,8 +80,8 @@ Também funciona com `python love_your_song.py` ou dando dois cliques em `inicia
 
 Depois de rodar o instalador (`instalar.bat`), o Love Your Song fica registrado para o seu usuário do Windows:
 
-- **Arquivo de música:** clique com o botão direito em um `.mp3`, `.flac`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.aac` ou `.wma` e escolha **Abrir com → Love Your Song** (ou **Abrir com Love Your Song** no menu de contexto). O app abre já tocando a música na tela "Tocando agora".
-- **Músicas da mesma pasta:** o app reconhece automaticamente todos os arquivos de áudio que estão **na mesma pasta** do arquivo aberto e monta a fila com eles, em ordem natural por título. Use **anterior/próxima** (ou `Ctrl+←` / `Ctrl+→`) para passear pelas outras músicas da pasta. Letras `.lrc` ao lado de cada áudio e capas da pasta continuam funcionando, mesmo que a pasta não esteja na biblioteca. Subpastas não entram nessa fila.
+- **Arquivo de música:** clique com o botão direito em um `.mp3`, `.flac`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.aac` ou `.wma` e escolha **Abrir com → Love Your Song** (ou **Abrir com Love Your Song** no menu de contexto). O app abre já tocando a música na tela "Tocando agora". Se o arquivo aberto for uma cópia de uma música que já está na biblioteca (mesmo título, artista e duração, mesmo em outra pasta), o app reconhece como a mesma música: mantém favorita, letra e destaque, e não duplica a entrada na biblioteca.
+- **Músicas da mesma pasta:** o app reconhece automaticamente todos os arquivos de áudio que estão **na mesma pasta** do arquivo aberto e monta a fila com eles, em ordem natural pelos nomes dos arquivos (ex.: `01`, `02`, ..., `10`). Use **anterior/próxima** (ou `Ctrl+←` / `Ctrl+→`) para passear pelas outras músicas da pasta. Letras `.lrc` ao lado de cada áudio e capas da pasta continuam funcionando, mesmo que a pasta não esteja na biblioteca. Subpastas não entram nessa fila, e músicas abertas de fora não são despejadas na lista da biblioteca.
 - **Pasta:** clique com o botão direito em uma pasta e escolha **Abrir com Love Your Song**. Se ela ainda não estiver na biblioteca, é adicionada e passa a aparecer como entrada na barra lateral (**Pastas**), já selecionada; se já estiver, o app só seleciona o atalho existente, sem duplicar.
 - **Aplicativo padrão (opcional):** o app também aparece em **Configurações → Aplicativos → Aplicativos padrão** do Windows; se quiser, escolha o Love Your Song como padrão dos formatos suportados. O instalador não força a troca das associações que você já usa.
 - **Linha de comando:** funciona com o executável ou com o código-fonte, aceitando arquivos e pastas (inclusive vários caminhos):
@@ -157,7 +157,7 @@ Os atalhos valem quando o foco não está no campo de busca:
 
 ## Testes
 
-O projeto tem **59 testes automatizados** (núcleo, biblioteca, armazenamento, fila, letras `.lrc` e interface com player simulado):
+O projeto tem **63 testes automatizados** (núcleo, biblioteca, armazenamento, fila, letras `.lrc` e interface com player simulado):
 
 ```powershell
 cd love-your-song
