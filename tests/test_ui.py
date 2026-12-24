@@ -1882,3 +1882,198 @@ def test_album_detail_playback_favorites_filters_and_back(make_window, album_lib
     assert page.current_view_mode() == "tracks"
     assert page._view_stack.currentWidget() is page._tracks_view
     assert page.visible_count() == 4
+
+# ------------------------------------------------------- álbuns da biblioteca
+def test_global_albums_nav_groups_whole_library_and_syncs(make_window, tmp_path, album_library):
+    folder, files = album_library
+    other = tmp_path / "outra_pasta"
+    other.mkdir()
+    write_mp3_with_tags(
+        other / "01 - Extra.mp3",
+        title="Extra",
+        artist="Artista D",
+        album="Álbum Gama",
+        track="1/1",
+    )
+    window, store, player = make_window(folder)
+    store.add_folder(str(other))
+    run_scan(_app(), window)
+    page = window.library_page
+
+    # "Álbuns" fica na barra de navegação, ao lado de Biblioteca, com a contagem total.
+    assert list(window.sidebar._nav_buttons) == [
+        "now_playing",
+        "library",
+        "albums",
+        "favorites",
+    ]
+    albums_button = window.sidebar._nav_buttons["albums"]
+    assert albums_button._text == "Álbuns"
+    assert albums_button._count == "3"
+    assert albums_button.isCheckable() is True
+
+    window._on_nav("albums")
+    _app().processEvents()
+    assert window._stack.currentWidget() is page
+    assert window.sidebar.current_nav() == "albums"
+    assert albums_button.isChecked() is True
+    assert page.current_folder_filter() is None
+    assert page.is_global_albums_mode() is True
+    assert page.current_view_mode() == "albums"
+    assert page._folder_bar.isHidden() is True
+    assert page._view_toggle.isHidden() is True
+    assert page._chips["all"].isChecked() is True
+    assert page._title.text() == "Álbuns"
+    assert page._subtitle.text().startswith("3 álbuns  ·  5 músicas")
+    assert page._view_stack.currentWidget() is page.album_grid
+    assert page.album_grid.album_count() == 3
+    assert [(a.title, a.artist, a.count) for a in page.albums()] == [
+        ("Álbum Alfa", "Artista A", 2),
+        ("Álbum Beta", "Vários artistas", 2),
+        ("Álbum Gama", "Artista D", 1),
+    ]
+
+    # Busca e filtros valem dentro da visão global e não trocam a seção ativa.
+    page.set_filter_mode("with")
+    assert page.albums()[0].title == "Álbum Alfa"
+    assert [a.title for a in page.albums()] == ["Álbum Alfa"]
+    assert page.album_grid.album_count() == 1
+    assert window.sidebar.current_nav() == "albums"
+    assert page.is_global_albums_mode() is True
+    page.search_field.setText("parceria")
+    assert [(a.title, a.count) for a in page.albums()] == []
+    page.set_filter_mode("all")
+    assert [(a.title, a.count) for a in page.albums()] == [("Álbum Beta", 1)]
+    page.clear_search()
+    assert page.album_grid.album_count() == 3
+
+    # Favoritas pela barra lateral saem dos álbuns e voltam para a lista de faixas.
+    window._on_nav("favorites")
+    _app().processEvents()
+    assert page.is_global_albums_mode() is False
+    assert page.current_view_mode() == "tracks"
+    assert page._title.text() == "Favoritas"
+    assert window.sidebar.current_nav() == "favorites"
+
+    # Biblioteca encerra a visão de álbuns e limpa o filtro.
+    window._on_nav("albums")
+    window._on_nav("library")
+    _app().processEvents()
+    assert page.is_global_albums_mode() is False
+    assert page.current_view_mode() == "tracks"
+    assert page._title.text() == "Biblioteca"
+    assert page.visible_count() == 5
+    assert window.sidebar.current_nav() == "library"
+
+    # Abrir uma pasta troca para Faixas da pasta; clicar em Álbuns volta à grade global.
+    window._on_nav("albums")
+    window._on_folder_selected(folder)
+    _app().processEvents()
+    assert page.current_folder_filter() == folder
+    assert page.is_global_albums_mode() is False
+    assert page.current_view_mode() == "tracks"
+    assert page._folder_bar.isHidden() is False
+    assert window.sidebar.current_nav() == "library_folder"
+    page.set_view_mode("albums")
+    assert [a.title for a in page.albums()] == ["Álbum Alfa", "Álbum Beta"]
+    window._on_nav("albums")
+    _app().processEvents()
+    assert page.current_folder_filter() is None
+    assert page.is_global_albums_mode() is True
+    assert page.album_grid.album_count() == 3
+    assert page._folder_bar.isHidden() is True
+
+    # show_library() (usado por atalhos e ao excluir playlist) também encerra os álbuns.
+    window.show_library()
+    _app().processEvents()
+    assert page.is_global_albums_mode() is False
+    assert page.current_view_mode() == "tracks"
+    assert window.sidebar.current_nav() == "library"
+
+
+def test_global_albums_empty_and_scan_keeps_mode(make_window, album_library):
+    window, store, player = make_window()
+    page = window.library_page
+    window._on_nav("albums")
+    _app().processEvents()
+    assert window.sidebar.current_nav() == "albums"
+    assert page.is_global_albums_mode() is True
+    assert page._stack.currentWidget() is page._empty
+    assert page.album_grid.album_count() == 0
+
+    folder, files = album_library
+    store.add_folder(str(folder))
+    window.start_scan()
+    # A visão de álbuns continua ativa quando a varredura termina.
+    window._on_nav("albums")
+    deadline = time.time() + 15.0
+    while window._scan_thread is not None and time.time() < deadline:
+        _app().processEvents()
+        time.sleep(0.005)
+    _app().processEvents()
+    assert page.is_global_albums_mode() is True
+    assert page._stack.currentWidget() is page._content
+    assert page._view_stack.currentWidget() is page.album_grid
+    assert [a.title for a in page.albums()] == ["Álbum Alfa", "Álbum Beta"]
+    assert window.sidebar.current_nav() == "albums"
+    assert window.sidebar._nav_buttons["albums"]._count == "2"
+
+
+def test_global_album_detail_playback_filters_and_back(make_window, album_library):
+    folder, files = album_library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    page = window.library_page
+    window._on_nav("albums")
+    _app().processEvents()
+
+    grid = page.album_grid
+    index = grid.model().index(0, 0)
+    QTest.mouseClick(
+        grid.viewport(),
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+        grid.visualRect(index).center(),
+    )
+    _app().processEvents()
+    assert page._view_stack.currentWidget() is page.album_detail
+    detail = page.album_detail
+    assert detail.album is not None and detail.album.title == "Álbum Alfa"
+    assert detail.delegate.lrc_states[normalize_key(files[0])] == "synced"
+
+    # Tocar álbum na visão global cria a fila só com as faixas daquele álbum.
+    detail.play_button.click()
+    _app().processEvents()
+    assert window.current_track.title == "Primeira"
+    assert [Path(path).name for path in window.queue.items] == [
+        "01 - Primeira.mp3",
+        "02 - Segunda.mp3",
+    ]
+    assert window.queue.current_index == 0
+    assert detail.delegate.playing is True
+    assert window.sidebar.current_nav() == "albums"
+
+    detail.track_list.favoriteRequested.emit(1)
+    assert store.is_favorite(files[1])
+    assert normalize_key(files[1]) in detail.delegate.favorites
+    assert normalize_key(files[1]) in page.delegate.favorites
+
+    page.search_field.setText("segunda")
+    _app().processEvents()
+    assert [track.title for track in detail._model.tracks()] == ["Segunda"]
+    page.search_field.setText("inexistente")
+    _app().processEvents()
+    assert page.current_album_key() == ""
+    assert page._view_stack.currentWidget() is page.album_grid
+    assert page.album_grid.album_count() == 0
+    assert page.album_grid._empty_hint.endswith("disponíveis em Biblioteca.")
+    page.clear_search()
+    _app().processEvents()
+    assert page.album_grid.album_count() == 2
+
+    assert page.open_album("album:album beta") is True
+    detail.back_button.click()
+    _app().processEvents()
+    assert page.current_album_key() == ""
+    assert page._view_stack.currentWidget() is page.album_grid
+    assert page.is_global_albums_mode() is True

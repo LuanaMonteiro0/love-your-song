@@ -40,6 +40,12 @@ if TYPE_CHECKING:
 
 ALBUM_CELL_WIDTH = 184
 ALBUM_CELL_HEIGHT = 246
+EMPTY_HINT_FOLDER = (
+    "Tente outra busca ou troque o filtro.\nAs músicas desta pasta continuam em Faixas."
+)
+EMPTY_HINT_LIBRARY = (
+    "Tente outra busca ou troque o filtro.\nAs músicas continuam disponíveis em Biblioteca."
+)
 
 
 class AlbumListModel(QAbstractListModel):
@@ -203,6 +209,7 @@ class AlbumGridView(QListView):
         super().__init__(parent)
         self._model = AlbumListModel(self)
         self._delegate = AlbumCardDelegate(provider, self)
+        self._empty_hint = EMPTY_HINT_FOLDER
         self.setModel(self._model)
         self.setItemDelegate(self._delegate)
         self.setViewMode(QListView.ViewMode.IconMode)
@@ -231,6 +238,11 @@ class AlbumGridView(QListView):
         self._model.set_albums(albums)
         self._delegate.hover_row = -1
         self.viewport().update()
+
+    def set_empty_hint(self, hint: str) -> None:
+        self._empty_hint = hint
+        if self._model.rowCount() == 0:
+            self.viewport().update()
 
     def albums(self) -> list[AlbumGroup]:
         return self._model.albums()
@@ -302,7 +314,7 @@ class AlbumGridView(QListView):
         painter.drawText(
             QRectF(20, center_y + 66, width - 40, 44),
             int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap),
-            "Tente outra busca ou troque o filtro.\nAs músicas desta pasta continuam em Faixas.",
+            self._empty_hint,
         )
         painter.end()
 
@@ -363,7 +375,7 @@ class AlbumDetailView(QWidget):
         self._back_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._back_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._back_button.setFixedHeight(30)
-        self._back_button.setToolTip("Voltar para os álbuns da pasta")
+        self._back_button.setToolTip("Voltar para a grade de álbuns")
         self._back_button.clicked.connect(self.backRequested.emit)
         top_row.addWidget(self._back_button)
         top_row.addStretch(1)

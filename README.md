@@ -1,6 +1,6 @@
 # Love Your Song
 
-Player de música **local e offline** para ouvir suas próprias músicas com carinho — com biblioteca, visualização de álbuns por pasta, favoritas, playlists, fila, capas e letras `.lrc` sincronizadas em destaque. Interface em português do Brasil, na mesma família visual do LRC Studio.
+Player de música **local e offline** para ouvir suas próprias músicas com carinho — com biblioteca, visualização de álbuns por pasta e da biblioteca inteira, favoritas, playlists, fila, capas e letras `.lrc` sincronizadas em destaque. Interface em português do Brasil, na mesma família visual do LRC Studio.
 
 ![Tela "Tocando agora" com letra sincronizada](docs/screenshots/now_playing.png)
 
@@ -9,6 +9,7 @@ Player de música **local e offline** para ouvir suas próprias músicas com car
 - **Toca a sua música:** play/pausa, anterior/próxima, barra de progresso, volume com mudo, modo aleatório e repetição (desligada, fila inteira ou uma música).
 - **Biblioteca organizada:** adicione suas pastas de músicas (ou arraste-as para a janela), pesquise por título, artista ou álbum (ignorando acentos e maiúsculas), filtre por **Com letra / Sem letra / Favoritas** e por pasta.
 - **Álbuns dentro de uma pasta:** ao abrir uma pasta na barra lateral, alterne entre **Faixas** e **Álbuns**. A visão de álbuns agrupa as músicas pelas etiquetas de álbum (ou pela subpasta, quando não há etiqueta), mostra capa, artista, quantidade de faixas e duração; clique em um álbum para ver e tocar só as faixas dele.
+- **Álbuns da biblioteca:** a seção **Álbuns** na barra de navegação, ao lado de **Biblioteca**, reúne todos os álbuns de todas as pastas numa grade só. Busca, filtros, detalhe e reprodução por álbum funcionam do mesmo jeito, sem precisar escolher uma pasta antes.
 - **Abrir com:** abra uma música direto do Explorer (ou por linha de comando), toque na hora e navegue com anterior/próxima entre todas as músicas da mesma pasta; abra uma pasta e ela entra como atalho na barra lateral.
 - **Favoritas:** marque suas músicas preferidas pela lista, pela barra do player, pela tela "Tocando agora" ou pelo teclado.
 - **Playlists:** crie listas com nome próprio na barra lateral, adicione músicas da biblioteca ou abertas com "Abrir com", pesquise, reordene, remova e toque tudo na ordem escolhida — sem nunca apagar seus arquivos.
@@ -30,6 +31,8 @@ Player de música **local e offline** para ouvir suas próprias músicas com car
 ![Playlist aberta com músicas, capa e reprodução em andamento](docs/screenshots/playlists.png)
 
 ![Álbuns de uma pasta em grade, com capas e contagem de faixas](docs/screenshots/albums.png)
+
+![Seção Álbuns com todos os álbuns da biblioteca agrupados](docs/screenshots/library_albums.png)
 
 ## Como executar
 
@@ -76,7 +79,7 @@ Também funciona com `python love_your_song.py` ou dando dois cliques em `inicia
 
 1. Na primeira vez, clique em **Adicionar pasta de músicas** (ou arraste uma pasta para a janela) e escolha onde estão seus arquivos de áudio. Você pode adicionar quantas pastas quiser; tudo que estiver dentro delas entra na biblioteca.
 2. As músicas aparecem com capa, título, artista, álbum, duração e o estado da letra (um selo **LRC** em verde-menta para letras sincronizadas ou um selo discreto para letras sem sincronia).
-3. Use a **busca** no canto superior direito (por título, artista, álbum ou nome do arquivo) e os botões de filtro **Tudo / Favoritas / Com letra / Sem letra**. A barra lateral também navega entre **Tocando agora**, **Biblioteca**, **Favoritas**, cada pasta adicionada e suas **playlists**.
+3. Use a **busca** no canto superior direito (por título, artista, álbum ou nome do arquivo) e os botões de filtro **Tudo / Favoritas / Com letra / Sem letra**. A barra lateral também navega entre **Tocando agora**, **Biblioteca**, **Álbuns**, **Favoritas**, cada pasta adicionada e suas **playlists**.
 4. Clique em uma música para tocar. A faixa em reprodução ganha destaque dourado com um pequeno equalizador animado.
 5. Clique com o **botão direito** em qualquer música para: **Tocar agora**, **Favoritar / Remover das favoritas**, **Adicionar à playlist**, **Associar letra .lrc…**, **Desvincular letra** (quando há vínculo manual) e **Abrir pasta**.
 6. Para remover uma pasta da biblioteca, clique com o botão direito nela na barra lateral e escolha **Remover pasta da biblioteca**. **Nenhum arquivo do seu computador é apagado** — a pasta só deixa de ser exibida.
@@ -88,8 +91,16 @@ Também funciona com `python love_your_song.py` ou dando dois cliques em `inicia
 2. Escolha **Álbuns** para ver uma grade com todos os álbuns daquela pasta. As faixas são agrupadas pela etiqueta **álbum**; quando o arquivo não tem essa etiqueta, vale o nome da subpasta onde ele está. Álbuns com artistas diferentes aparecem como **Vários artistas**.
 3. Cada cartão mostra a capa, o nome do álbum, o artista, a quantidade de faixas e a duração total. A busca e os chips **Tudo / Favoritas / Com letra / Sem letra** continuam valendo e filtram os álbuns e as faixas exibidas.
 4. Clique em um álbum para abrir o detalhe: capa maior, artista, quantidade de faixas, duração e a lista ordenada por número de faixa. Use **Tocar álbum** ou clique em uma faixa para montar a fila só com as músicas daquele álbum, respeitando **Aleatório** e **Repetição**.
-5. No detalhe, o coração e o menu de contexto funcionam como na biblioteca (**Tocar agora**, **Favoritar**, **Adicionar à playlist**, letras `.lrc` e **Abrir pasta**). **Voltar aos álbuns** retorna à grade; trocar para **Faixas**, limpar a pasta ou clicar em **Biblioteca / Favoritas** volta à lista normal.
+5. No detalhe, o coração e o menu de contexto funcionam como na biblioteca (**Tocar agora**, **Favoritar**, **Adicionar à playlist**, letras `.lrc` e **Abrir pasta**). **Voltar aos álbuns** retorna à grade; trocar para **Faixas**, limpar a pasta ou clicar em **Biblioteca / Álbuns / Favoritas** volta à lista normal (ou à visão global de álbuns, no caso de **Álbuns**).
 6. A visão de álbuns é só uma forma de organizar e tocar: nenhum arquivo, etiqueta ou `.lrc` é alterado, e o caminho de uma pasta ou álbum não fica salvo como preferência — ao abrir o app, as pastas continuam em **Faixas**.
+
+### Álbuns da biblioteca
+
+1. Clique em **Álbuns** na barra de navegação, ao lado de **Biblioteca**. A página mostra uma grade com os álbuns de **todas as pastas** adicionadas, com a contagem total de álbuns na barra lateral.
+2. O agrupamento é o mesmo da pasta: etiqueta **álbum** quando existe e nome da subpasta quando os arquivos não têm essa etiqueta. Cada cartão exibe capa, título, artista, quantidade de faixas e duração; álbuns com artistas diferentes aparecem como **Vários artistas**.
+3. A **busca** e os chips **Tudo / Favoritas / Com letra / Sem letra** continuam filtrando os álbuns e as faixas da grade. A seção **Álbuns** permanece selecionada mesmo ao trocar um filtro.
+4. Clique em um álbum para abrir o detalhe, com as faixas ordenadas por número, e use **Tocar álbum** ou clique numa faixa para tocar só aquele álbum, respeitando **Aleatório** e **Repetição**. **Voltar aos álbuns** retorna à grade global.
+5. A visão global não é uma preferência salva: clicar em **Biblioteca**, **Favoritas** ou em uma **pasta** da barra lateral volta para a lista de faixas normal. Nenhum arquivo, etiqueta ou `.lrc` é alterado.
 
 ### Abrir com (Explorer e linha de comando)
 
@@ -181,7 +192,7 @@ Os atalhos valem quando o foco não está no campo de busca:
 
 ## Testes
 
-O projeto tem **79 testes automatizados** (núcleo, biblioteca, agrupamento por álbum, armazenamento, fila, letras `.lrc`, playlists e interface com player simulado):
+O projeto tem **82 testes automatizados** (núcleo, biblioteca, agrupamento por álbum, armazenamento, fila, letras `.lrc`, playlists e interface com player simulado):
 
 ```powershell
 cd love-your-song
@@ -214,17 +225,17 @@ love-your-song/
 │  │  ├─ util.py            # texto, tempos, normalização de caminhos
 │  │  ├─ lrc.py             # leitura de .lrc (simples, sincronizado e aprimorado)
 │  │  ├─ library.py         # etiquetas, capas embutidas/da pasta e varredura
-│  │  ├─ albums.py          # agrupamento das faixas da pasta por álbum
+│  │  ├─ albums.py          # agrupamento das faixas por álbum (pasta ou biblioteca)
 │  │  ├─ store.py           # preferências, playlists e dados em JSON com gravação atômica
 │  │  └─ queue.py           # fila de reprodução (aleatório e repetição)
 │  └─ ui/                   # interface PySide6
 │     ├─ main_window.py     # orquestração, atalhos, arrastar/soltar, persistência
 │     ├─ now_playing.py     # tela "Tocando agora" com capa e letras
 │     ├─ lyrics_view.py     # painel de letras pintado (destaque, rolagem, karaokê)
-│     ├─ library_page.py    # biblioteca (busca, filtros, lista, álbuns e estados vazios)
+│     ├─ library_page.py    # biblioteca (busca, filtros, lista, álbuns da pasta/globais e estados vazios)
 │     ├─ albums_view.py     # grade de capas dos álbuns e página de detalhe do álbum
 │     ├─ playlist_page.py   # página da playlist, diálogo de nome e seletor de músicas
-│     ├─ sidebar.py         # navegação lateral, pastas e playlists
+│     ├─ sidebar.py         # navegação lateral (com Álbuns), pastas e playlists
 │     ├─ player_bar.py      # barra inferior do player
 │     ├─ audio.py           # AudioPlayer sobre QMediaPlayer
 │     ├─ scanner.py         # varredura da biblioteca em segundo plano

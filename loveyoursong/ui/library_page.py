@@ -42,7 +42,12 @@ from ..core.library import Track
 from ..core.store import normalize_key
 from ..core.util import format_time, format_total_time, natural_key, normalize_text
 from . import icons, theme
-from .albums_view import AlbumDetailView, AlbumGridView
+from .albums_view import (
+    EMPTY_HINT_FOLDER,
+    EMPTY_HINT_LIBRARY,
+    AlbumDetailView,
+    AlbumGridView,
+)
 from .cover import CoverProvider, draw_track_cover
 from .widgets import ElidedLabel
 
@@ -616,6 +621,7 @@ class LibraryPage(QWidget):
         self._active_key = ""
         self._loading = False
         self._view_mode = "tracks"
+        self._global_albums = False
         self._open_album_key = ""
         self._albums: list[AlbumGroup] = []
         self._album_index: dict[str, AlbumGroup] = {}
@@ -872,13 +878,49 @@ class LibraryPage(QWidget):
     def set_view_mode(self, mode: str) -> None:
         if mode not in ("tracks", "albums"):
             return
-        if mode == "albums" and not self._folder:
+        if mode == "albums" and not (self._folder or self._global_albums):
             return
+        if mode == "tracks":
+            self._global_albums = False
         self._view_mode = mode
         self._open_album_key = ""
         self._album_detail.set_album(None)
         self._sync_view_toggle()
         self._apply_filters()
+
+    def set_global_albums_mode(self, enabled: bool) -> None:
+        """Exibe a grade com os álbuns de toda a biblioteca (ou encerra essa visão)."""
+        if enabled:
+            self._folder = None
+            self._global_albums = True
+            self._view_mode = "albums"
+            self._open_album_key = ""
+            self._album_detail.set_album(None)
+            self._album_grid_scroll = 0
+            self._folder_chip.setVisible(False)
+            self._view_toggle.setVisible(False)
+            self._folder_bar.setVisible(False)
+            self._album_grid.set_empty_hint(EMPTY_HINT_LIBRARY)
+            self._sync_view_toggle()
+            self._apply_filters()
+            return
+        if not self._global_albums:
+            return
+        self._global_albums = False
+        self._open_album_key = ""
+        self._album_detail.set_album(None)
+        self._album_grid_scroll = 0
+        if not self._folder:
+            self._view_mode = "tracks"
+            self._album_grid.set_empty_hint(EMPTY_HINT_FOLDER)
+        self._sync_view_toggle()
+        self._apply_filters()
+
+    def is_global_albums_mode(self) -> bool:
+        return self._global_albums and self._view_mode == "albums" and not self._folder
+
+    def _album_mode_active(self) -> bool:
+        return self._view_mode == "albums" and (bool(self._folder) or self._global_albums)
 
     def current_view_mode(self) -> str:
         return self._view_mode
@@ -896,7 +938,8 @@ class LibraryPage(QWidget):
 
     def set_folder_filter(self, folder: str | None) -> None:
         new_folder = folder or None
-        changed = new_folder != self._folder
+        changed = new_folder != self._folder or self._global_albums
+        self._global_albums = False
         self._folder = new_folder
         if self._folder:
             self._folder_chip.setText(f"  {Path(self._folder).name}")
@@ -904,7 +947,9 @@ class LibraryPage(QWidget):
             self._folder_chip.setToolTip(f"{self._folder}\nClique para mostrar todas as músicas")
             self._view_toggle.setVisible(True)
             self._folder_bar.setVisible(True)
+            self._album_grid.set_empty_hint(EMPTY_HINT_FOLDER)
             if changed:
+                self._view_mode = "tracks"
                 self._open_album_key = ""
                 self._album_detail.set_album(None)
                 self._album_grid_scroll = 0
@@ -912,6 +957,7 @@ class LibraryPage(QWidget):
             self._folder_chip.setVisible(False)
             self._view_toggle.setVisible(False)
             self._folder_bar.setVisible(False)
+            self._album_grid.set_empty_hint(EMPTY_HINT_FOLDER)
             self._view_mode = "tracks"
             self._open_album_key = ""
             self._album_detail.set_album(None)
@@ -959,12 +1005,12 @@ class LibraryPage(QWidget):
 
     def close_album(self) -> None:
         if not self._open_album_key:
-            if self._view_mode == "albums" and self._folder:
+            if self._album_mode_active():
                 self._view_stack.setCurrentWidget(self._album_grid)
             return
         self._open_album_key = ""
         self._album_detail.set_album(None)
-        if self._view_mode == "albums" and self._folder:
+        if self._album_mode_active():
             self._view_stack.setCurrentWidget(self._album_grid)
             self._album_grid.verticalScrollBar().setValue(self._album_grid_scroll)
         self._update_header()
@@ -974,7 +1020,7 @@ class LibraryPage(QWidget):
         key = normalize_key(path)
         album = (
             self._album_detail.album
-            if self._view_mode == "albums" and self._open_album_key
+            if self._album_mode_active() and self._open_album_key
             else None
         )
         if album is not None and any(normalize_key(track.path) == key for track in album.tracks):
@@ -985,9 +1031,9 @@ class LibraryPage(QWidget):
         return []
 
     def scroll_to_top(self) -> None:
-        if self._view_mode == "albums" and self._open_album_key:
+        if self._album_mode_active() and self._open_album_key:
             self._album_detail.track_list.scrollToTop()
-        elif self._view_mode == "albums" and self._folder:
+        elif self._album_mode_active():
             self._album_grid.scrollToTop()
         else:
             self._list.scrollToTop()
@@ -1026,7 +1072,7 @@ class LibraryPage(QWidget):
         self._visible = visible
         self._model.set_tracks(visible)
         self._delegate.hover_row = -1
-        album_mode = self._view_mode == "albums" and bool(self._folder)
+        album_mode = self._album_mode_active()
         if album_mode:
             self._albums = group_tracks_by_album(visible)
             self._album_index = {album.key: album for album in self._albums}
@@ -1074,7 +1120,7 @@ class LibraryPage(QWidget):
             "with": "Com letra",
             "without": "Sem letra",
         }
-        album_mode = self._view_mode == "albums" and bool(self._folder)
+        album_mode = self._album_mode_active()
         self._title.setText("Álbuns" if album_mode else titles.get(self._mode, "Biblioteca"))
         if total == 0:
             self._subtitle.setText("Analisando suas músicas…" if self._loading else "Nenhuma música adicionada ainda")

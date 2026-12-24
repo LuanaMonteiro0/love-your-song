@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..core.albums import group_tracks_by_album
 from ..core.library import Track, find_same_music, is_supported_audio, read_track
 from ..core.lrc import Lyrics, find_sidecar_lrc, load_lyrics, looks_like_lrc
 from ..core.queue import PlayQueue
@@ -731,7 +732,8 @@ class MainWindow(QMainWindow):
     def _refresh_sidebar(self) -> None:
         library_count = len(self._tracks)
         favorites_count = sum(1 for key in self._favorites if key in self._tracks_by_key)
-        self._sidebar.set_counts(library_count, favorites_count)
+        album_count = len(group_tracks_by_album(self._tracks))
+        self._sidebar.set_counts(library_count, favorites_count, album_count)
         folders = [(folder, self._count_under(folder)) for folder in self._store.folders]
         self._sidebar.set_folders(folders)
         playlists = [
@@ -759,6 +761,8 @@ class MainWindow(QMainWindow):
     def show_library(self) -> None:
         self._clear_playlist_selection()
         self._show_library_page()
+        if self._library_page.is_global_albums_mode():
+            self._library_page.set_global_albums_mode(False)
         if not self._syncing:
             self._sidebar.set_active_nav("favorites" if self._filter_mode == "favorites" else "library")
 
@@ -768,7 +772,10 @@ class MainWindow(QMainWindow):
         self._sidebar.set_active_nav("now_playing")
 
     def _sync_nav_to_filter(self) -> None:
-        key = "favorites" if self._filter_mode == "favorites" else "library"
+        if self._library_page.is_global_albums_mode():
+            key = "albums"
+        else:
+            key = "favorites" if self._filter_mode == "favorites" else "library"
         self._sidebar.set_active_nav(key)
 
     def _on_nav(self, key: str) -> None:
@@ -781,17 +788,30 @@ class MainWindow(QMainWindow):
             try:
                 self._library_page.set_filter_mode("all")
                 self._library_page.set_folder_filter(None)
+                self._library_page.set_global_albums_mode(False)
             finally:
                 self._syncing = False
             self._filter_mode = "all"
             self._sidebar.set_active_folder(None)
             self._sidebar.set_active_nav("library")
+        elif key == "albums":
+            self._show_library_page()
+            self._syncing = True
+            try:
+                self._library_page.set_filter_mode("all")
+                self._library_page.set_global_albums_mode(True)
+            finally:
+                self._syncing = False
+            self._filter_mode = "all"
+            self._sidebar.set_active_folder(None)
+            self._sidebar.set_active_nav("albums")
         elif key == "favorites":
             self._show_library_page()
             self._syncing = True
             try:
                 self._library_page.set_filter_mode("favorites")
                 self._library_page.set_folder_filter(None)
+                self._library_page.set_global_albums_mode(False)
             finally:
                 self._syncing = False
             self._filter_mode = "favorites"

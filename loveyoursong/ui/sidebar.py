@@ -263,6 +263,7 @@ class Sidebar(QWidget):
         for key, text, icon_name in (
             ("now_playing", "Tocando agora", "headphones"),
             ("library", "Biblioteca", "library"),
+            ("albums", "Álbuns", "disc"),
             ("favorites", "Favoritas", "heart"),
         ):
             button = SidebarNavButton(key, text, icon_name, self)
@@ -398,8 +399,11 @@ class Sidebar(QWidget):
     def current_nav(self) -> str:
         return self._active_nav
 
-    def set_counts(self, library_count: int, favorites_count: int) -> None:
+    def set_counts(
+        self, library_count: int, favorites_count: int, album_count: int = 0
+    ) -> None:
         self._nav_buttons["library"].set_count(str(library_count) if library_count else "")
+        self._nav_buttons["albums"].set_count(str(album_count) if album_count else "")
         self._nav_buttons["favorites"].set_count(str(favorites_count) if favorites_count else "")
 
     def set_folders(self, folders: list[tuple[str, int]]) -> None:
