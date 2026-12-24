@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "love-your-song"
+version = "1.0.0"
+description = "Player de música local com letras .lrc sincronizadas, biblioteca e favoritas."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "PySide6>=6.12,<7",
+    "mutagen>=1.47,<2",
+]
+
+[project.gui-scripts]
+love-your-song = "loveyoursong.app:main"
+
+[tool.setuptools.packages.find]
+include = ["loveyoursong*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

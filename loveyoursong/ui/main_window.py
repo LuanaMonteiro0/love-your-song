@@ -1,0 +1,1230 @@
+"""Janela principal: orquestra biblioteca, fila, player, letras e preferências."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QPoint, QTimer, QUrl, Qt
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QHBoxLayout,
+    QLineEdit,
+    QMainWindow,
+    QMenu,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..core.library import Track, is_supported_audio, read_track
+from ..core.lrc import Lyrics, find_sidecar_lrc, load_lyrics, looks_like_lrc
+from ..core.queue import PlayQueue
+from ..core.store import REPEAT_MODES, Store, absolute_path, normalize_key
+from . import icons, theme
+from .audio import AudioPlayer
+from .cover import CoverProvider
+from .library_page import LibraryPage
+from .logo import make_app_icon
+from .now_playing import NowPlayingPage
+from .player_bar import PlayerBar
+from .scanner import LibraryScanThread
+from .sidebar import Sidebar
+from .widgets import Toast
+
+MIN_OFFSET_MS = -30000
+MAX_OFFSET_MS = 30000
+SEEK_STEP_MS = 5000
+RESTART_THRESHOLD_MS = 3000
+SAVE_DEBOUNCE_MS = 400
+
+
+def _lyrics_kind(lyrics: Lyrics | None) -> str:
+    if lyrics is None or not lyrics.lines:
+        return "none"
+    return "synced" if (lyrics.synced and lyrics.timed_count > 0) else "plain"
+
+
+class MainWindow(QMainWindow):
+    def __init__(
+        self,
+        store: Store,
+        *,
+        player=None,
+        provider: CoverProvider | None = None,
+        autostart: bool = True,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._store = store
+        self._provider = provider or CoverProvider()
+        self._player = player if player is not None else AudioPlayer(self, volume=store.volume)
+
+        # -- estado ---------------------------------------------------------
+        self._tracks: list[Track] = []
+        self._tracks_by_key: dict[str, Track] = {}
+        self._favorites: set[str] = {normalize_key(path) for path in store.favorites}
+        self._lrc_states: dict[str, str] = {}
+        self._current_track: Track | None = None
+        self._lyrics: Lyrics | None = None
+        self._lrc_path = ""
+        self._can_remove_lyrics = False
+        self._offset_ms = 0
+        self._duration_ms = 0
+        self._position_ms = 0
+        self._playing = False
+        self._muted = False
+        self._filter_mode = "all"
+        self._syncing = False
+        self._scan_thread: LibraryScanThread | None = None
+        self._pending_folder = ""
+        self._title_bar_applied = False
+        self._last_lrc_dir = ""
+
+        self._queue = PlayQueue(shuffle=store.shuffle, repeat=store.repeat)
+
+        # -- janela ---------------------------------------------------------
+        self.setWindowTitle("Love Your Song")
+        self.setWindowIcon(make_app_icon())
+        self.resize(1320, 860)
+        self.setMinimumSize(1060, 700)
+        self.setAcceptDrops(True)
+
+        root = QWidget(self)
+        root.setObjectName("appRoot")
+        root.setStyleSheet("QWidget#appRoot { background-color: #090E19; }")
+        self.setCentralWidget(root)
+        root_layout = QHBoxLayout(root)
+        root_layout.setContentsMargins(0, 0, 0, 0)
+        root_layout.setSpacing(0)
+
+        self._sidebar = Sidebar(root)
+        root_layout.addWidget(self._sidebar)
+
+        right = QWidget(root)
+        right.setObjectName("rightPane")
+        right.setStyleSheet("QWidget#rightPane { background: transparent; }")
+        right_layout = QVBoxLayout(right)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+
+        self._stack = QStackedWidget(right)
+        self._stack.setObjectName("pageStack")
+        self._stack.setStyleSheet("QStackedWidget#pageStack { background-color: #090E19; border: none; }")
+        self._now_page = NowPlayingPage(self._provider, self._stack)
+        self._library_page = LibraryPage(self._provider, self._stack)
+        self._stack.addWidget(self._now_page)
+        self._stack.addWidget(self._library_page)
+        right_layout.addWidget(self._stack, 1)
+
+        self._bar = PlayerBar(self._provider, right)
+        right_layout.addWidget(self._bar)
+        root_layout.addWidget(right, 1)
+
+        self._toast = Toast(self._stack)
+        self._stack.installEventFilter(self)
+
+        # -- temporizadores --------------------------------------------------
+        self._tick_timer = QTimer(self)
+        self._tick_timer.setInterval(33)
+        self._tick_timer.timeout.connect(self._tick)
+
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(SAVE_DEBOUNCE_MS)
+        self._save_timer.timeout.connect(self._save_now)
+
+        # -- ligações --------------------------------------------------------
+        self._sidebar.navigate.connect(self._on_nav)
+        self._sidebar.folderSelected.connect(self._on_folder_selected)
+        self._sidebar.folderRemoveRequested.connect(self.remove_folder)
+        self._sidebar.addFolderRequested.connect(self.choose_folder)
+
+        self._library_page.playRequested.connect(self._on_library_play)
+        self._library_page.favoriteRequested.connect(self._on_library_favorite)
+        self._library_page.contextMenuRequested.connect(self._on_track_context)
+        self._library_page.addFolderRequested.connect(self.choose_folder)
+        self._library_page.filterChanged.connect(self._on_filter_changed)
+        self._library_page.folderCleared.connect(self._on_folder_cleared)
+
+        self._now_page.associateRequested.connect(self.choose_lyrics_file)
+        self._now_page.removeLyricsRequested.connect(self.disconnect_lyrics)
+        self._now_page.favoriteToggled.connect(self._on_now_favorite)
+        self._now_page.offsetStepRequested.connect(self.step_lyrics_offset)
+        self._now_page.lineActivated.connect(self._on_line_activated)
+        self._now_page.openLibraryRequested.connect(self.show_library)
+
+        self._bar.playPauseRequested.connect(self.toggle_play)
+        self._bar.previousRequested.connect(self.previous_track)
+        self._bar.nextRequested.connect(lambda: self.next_track(manual=True))
+        self._bar.shuffleToggled.connect(self.toggle_shuffle)
+        self._bar.repeatRequested.connect(self.cycle_repeat)
+        self._bar.seekRequested.connect(self._on_seek_requested)
+        self._bar.volumeChanged.connect(self._on_volume_changed)
+        self._bar.muteToggled.connect(self.toggle_mute)
+        self._bar.favoriteToggled.connect(self._on_bar_favorite)
+        self._bar.lyricsRequested.connect(self._on_lyrics_requested)
+
+        self._player.positionChanged.connect(self._on_position_changed)
+        self._player.durationChanged.connect(self._on_duration_changed)
+        self._player.playingChanged.connect(self._on_playing_changed)
+        self._player.ended.connect(self._on_ended)
+        self._player.errorOccurred.connect(self._on_player_error)
+
+        # -- estado inicial dos controles -------------------------------------
+        self._queue.set_shuffle(store.shuffle)
+        self._queue.set_repeat(store.repeat)
+        self._bar.set_shuffle(self._queue.shuffle)
+        self._bar.set_repeat(self._queue.repeat)
+        self._player.set_volume(store.volume)
+        self._bar.set_volume(store.volume)
+        self._bar.set_muted(False)
+        self._apply_playing(False)
+
+        self._show_library_page()
+        self._sidebar.set_active_nav("library")
+        self._refresh_sidebar()
+
+        if autostart:
+            QTimer.singleShot(0, self._startup)
+
+    # ------------------------------------------------------------------ API
+    @property
+    def player(self):
+        return self._player
+
+    @property
+    def queue(self) -> PlayQueue:
+        return self._queue
+
+    @property
+    def now_page(self) -> NowPlayingPage:
+        return self._now_page
+
+    @property
+    def library_page(self) -> LibraryPage:
+        return self._library_page
+
+    @property
+    def sidebar(self) -> Sidebar:
+        return self._sidebar
+
+    @property
+    def bar(self) -> PlayerBar:
+        return self._bar
+
+    @property
+    def toast(self) -> Toast:
+        return self._toast
+
+    @property
+    def tracks(self) -> list[Track]:
+        return list(self._tracks)
+
+    @property
+    def current_track(self) -> Track | None:
+        return self._current_track
+
+    @property
+    def lrc_states(self) -> dict[str, str]:
+        return dict(self._lrc_states)
+
+    @property
+    def favorites(self) -> set[str]:
+        return set(self._favorites)
+
+    def current_lyrics(self) -> Lyrics | None:
+        return self._lyrics
+
+    def current_lrc_path(self) -> str:
+        return self._lrc_path
+
+    def is_playing(self) -> bool:
+        return self._playing
+
+    def lyrics_offset_ms(self) -> int:
+        return self._offset_ms
+
+    # -------------------------------------------------------- inicialização
+    def _startup(self) -> None:
+        self._refresh_sidebar()
+        if self._store.folders:
+            self.start_scan()
+        else:
+            self._library_page.set_loading(False)
+
+    # ------------------------------------------------------------- varredura
+    def start_scan(self) -> None:
+        previous = self._scan_thread
+        if previous is not None and previous.isRunning():
+            previous.requestInterruption()
+            previous.wait(8000)
+        self._scan_thread = None
+
+        self._library_page.set_loading(True)
+        thread = LibraryScanThread(
+            self._store.folders,
+            dict(self._store.scan_cache),
+            dict(self._store.lrc_map),
+            self,
+        )
+        thread.progressed.connect(self._on_scan_progress)
+        thread.finished_result.connect(self._on_scan_finished)
+        thread.failed.connect(self._on_scan_failed)
+        thread.finished.connect(thread.deleteLater)
+        self._scan_thread = thread
+        thread.start()
+
+    def _on_scan_progress(self, done: int, total: int) -> None:
+        # A varredura é silenciosa; o estado de carregamento já está visível
+        # quando a biblioteca ainda está vazia.
+        pass
+
+    def _on_scan_finished(self, payload: object) -> None:
+        sender = self.sender()
+        if sender is not None and self._scan_thread is not None and sender is not self._scan_thread:
+            return  # resultado atrasado de uma varredura antiga
+        if self._scan_thread is not None and (sender is None or sender is self._scan_thread):
+            self._scan_thread = None
+
+        if not isinstance(payload, dict) or "scan" not in payload:
+            return
+        scan = payload["scan"]
+        lrc_files = payload.get("lrc_files") or {}
+
+        self._tracks = list(scan.tracks)
+        self._tracks_by_key = {normalize_key(track.path): track for track in self._tracks}
+        self._lrc_states = {
+            key: info["state"]
+            for key, info in lrc_files.items()
+            if isinstance(info, dict) and info.get("state") in ("synced", "plain")
+        }
+        self._store.set_scan_cache(scan.cache)
+
+        self._library_page.set_loading(False)
+        self._library_page.set_tracks(self._tracks)
+        self._library_page.set_favorite_keys(self._favorites)
+        self._library_page.set_lrc_states(self._lrc_states)
+        self._refresh_sidebar()
+        self._apply_playing(self._playing)
+        self._schedule_save()
+
+        pending = self._pending_folder
+        self._pending_folder = ""
+        if pending:
+            count = self._count_under(pending)
+            name = Path(pending).name or pending
+            if count == 0:
+                self._toast.show_message(
+                    f'Nenhuma música encontrada em "{name}".', "info", 3800
+                )
+            else:
+                self._toast.show_message(
+                    f"{count} música{'s' if count != 1 else ''} adicionada{'s' if count != 1 else ''} à biblioteca."
+                    if count != 1
+                    else "1 música adicionada à biblioteca.",
+                    "success",
+                    3000,
+                )
+        elif scan.read_count > 0 and (scan.reused_count > 0 or scan.missing_files > 0):
+            self._toast.show_message(f"Biblioteca atualizada: {len(self._tracks)} músicas.", "success", 2400)
+
+        # Restaura a última música ouvida, sem começar a tocar.
+        if self._current_track is None and self._store.last_track:
+            last_key = normalize_key(self._store.last_track)
+            track = self._tracks_by_key.get(last_key)
+            if track is not None:
+                index = self._tracks.index(track)
+                self._queue = PlayQueue(
+                    [item.path for item in self._tracks],
+                    start_index=index,
+                    shuffle=self._queue.shuffle,
+                    repeat=self._queue.repeat,
+                )
+                self._play_track(track, autoplay=False)
+
+    def _on_scan_failed(self, message: str) -> None:
+        sender = self.sender()
+        if sender is not None and self._scan_thread is not None and sender is not self._scan_thread:
+            return
+        self._scan_thread = None
+        self._library_page.set_loading(False)
+        self._toast.show_message(f"Não foi possível analisar a biblioteca: {message}", "error", 4400)
+
+    # ---------------------------------------------------------------- pastas
+    def choose_folder(self) -> None:
+        start_dir = self._store.folders[-1] if self._store.folders else str(Path.home())
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Escolher pasta de músicas",
+            start_dir,
+            QFileDialog.Option.ShowDirsOnly,
+        )
+        if folder:
+            self.add_folder(folder)
+
+    def add_folder(self, path: str | Path) -> bool:
+        if not path:
+            return False
+        candidate = absolute_path(path)
+        if not os.path.isdir(candidate):
+            self._toast.show_message("Pasta não encontrada.", "error")
+            return False
+        added = self._store.add_folder(candidate)
+        if not added:
+            self._toast.show_message("Essa pasta já está na biblioteca.", "info", 2600)
+            return False
+        self._store.save()
+        self._pending_folder = candidate
+        self._syncing = True
+        try:
+            self._library_page.set_filter_mode("all")
+            self._library_page.set_folder_filter(None)
+        finally:
+            self._syncing = False
+        self._filter_mode = "all"
+        self._sidebar.set_active_folder(None)
+        self.show_library()
+        self._refresh_sidebar()
+        self.start_scan()
+        return True
+
+    def remove_folder(self, path: str | Path) -> bool:
+        if not path:
+            return False
+        candidate = absolute_path(path)
+        if not self._store.remove_folder(candidate):
+            return False
+        self._store.save()
+        if self._library_page.current_folder_filter() == candidate:
+            self._syncing = True
+            try:
+                self._library_page.set_folder_filter(None)
+            finally:
+                self._syncing = False
+            self._sidebar.set_active_folder(None)
+            self._sidebar.set_active_nav("favorites" if self._filter_mode == "favorites" else "library")
+        name = Path(candidate).name or candidate
+        self._toast.show_message(
+            f'Pasta "{name}" removida da biblioteca. Os arquivos continuam no disco.', "info", 3800
+        )
+        self.start_scan()
+        return True
+
+    def _count_under(self, folder: str) -> int:
+        try:
+            root = os.path.normcase(os.path.abspath(folder))
+        except (OSError, ValueError):
+            return 0
+        total = 0
+        for track in self._tracks:
+            try:
+                if os.path.commonpath([os.path.normcase(os.path.abspath(track.path)), root]) == root:
+                    total += 1
+            except ValueError:
+                continue
+        return total
+
+    def _refresh_sidebar(self) -> None:
+        library_count = len(self._tracks)
+        favorites_count = sum(1 for key in self._favorites if key in self._tracks_by_key)
+        self._sidebar.set_counts(library_count, favorites_count)
+        folders = [(folder, self._count_under(folder)) for folder in self._store.folders]
+        self._sidebar.set_folders(folders)
+        self._sidebar.set_active_folder(self._library_page.current_folder_filter())
+
+    # ------------------------------------------------------------ navegação
+    def _show_library_page(self) -> None:
+        self._stack.setCurrentWidget(self._library_page)
+
+    def show_library(self) -> None:
+        self._show_library_page()
+        if not self._syncing:
+            self._sidebar.set_active_nav("favorites" if self._filter_mode == "favorites" else "library")
+
+    def show_now_playing(self) -> None:
+        self._stack.setCurrentWidget(self._now_page)
+        self._sidebar.set_active_nav("now_playing")
+
+    def _sync_nav_to_filter(self) -> None:
+        key = "favorites" if self._filter_mode == "favorites" else "library"
+        self._sidebar.set_active_nav(key)
+
+    def _on_nav(self, key: str) -> None:
+        if key == "now_playing":
+            self.show_now_playing()
+        elif key == "library":
+            self._show_library_page()
+            self._syncing = True
+            try:
+                self._library_page.set_filter_mode("all")
+                self._library_page.set_folder_filter(None)
+            finally:
+                self._syncing = False
+            self._filter_mode = "all"
+            self._sidebar.set_active_folder(None)
+            self._sidebar.set_active_nav("library")
+        elif key == "favorites":
+            self._show_library_page()
+            self._syncing = True
+            try:
+                self._library_page.set_filter_mode("favorites")
+                self._library_page.set_folder_filter(None)
+            finally:
+                self._syncing = False
+            self._filter_mode = "favorites"
+            self._sidebar.set_active_folder(None)
+            self._sidebar.set_active_nav("favorites")
+
+    def _on_filter_changed(self, mode: str) -> None:
+        self._filter_mode = mode
+        if self._syncing:
+            return
+        self._sync_nav_to_filter()
+
+    def _on_folder_selected(self, folder: str) -> None:
+        if folder:
+            self._syncing = True
+            try:
+                self._library_page.set_folder_filter(folder)
+            finally:
+                self._syncing = False
+            self._show_library_page()
+            self._sidebar.set_active_nav("library_folder")
+            self._sidebar.set_active_folder(folder)
+        else:
+            self._syncing = True
+            try:
+                self._library_page.set_folder_filter(None)
+            finally:
+                self._syncing = False
+            self._sidebar.set_active_folder(None)
+            self._sync_nav_to_filter()
+
+    def _on_folder_cleared(self) -> None:
+        self._sidebar.set_active_folder(None)
+        if self._syncing:
+            return
+        self._sync_nav_to_filter()
+
+    # ---------------------------------------------------------------- faixas
+    def _track_for_path(self, path: str | Path, *, allow_read: bool = False) -> Track | None:
+        key = normalize_key(path)
+        track = self._tracks_by_key.get(key)
+        if track is not None:
+            return track
+        if allow_read:
+            candidate = absolute_path(path)
+            if os.path.isfile(candidate) and is_supported_audio(candidate):
+                track = read_track(candidate)
+                self._tracks.append(track)
+                self._tracks_by_key[normalize_key(track.path)] = track
+                return track
+        return None
+
+    def _on_library_play(self, path: str) -> None:
+        context = [track.path for track in self._library_page.visible_tracks()]
+        if normalize_key(path) not in {normalize_key(item) for item in context}:
+            context = [track.path for track in self._tracks]
+        self.play_path(path, context=context or None, autoplay=True)
+
+    def _on_library_favorite(self, path: str) -> None:
+        self.toggle_favorite(path)
+
+    def play_path(self, path: str | Path, context: list[str] | None = None, autoplay: bool = True) -> bool:
+        track = self._track_for_path(path, allow_read=True)
+        if track is None:
+            return False
+        items = [absolute_path(item) for item in (context or [])]
+        target_key = normalize_key(track.path)
+        items = [item for item in items if normalize_key(item) in self._tracks_by_key]
+        if target_key not in {normalize_key(item) for item in items}:
+            items = [item.path for item in self._tracks]
+        if target_key not in {normalize_key(item) for item in items}:
+            items = [track.path, *items]
+        start_index = next(
+            (index for index, item in enumerate(items) if normalize_key(item) == target_key),
+            0,
+        )
+        self._queue = PlayQueue(
+            items,
+            start_index=start_index,
+            shuffle=self._queue.shuffle,
+            repeat=self._queue.repeat,
+        )
+        self._play_track(track, autoplay=autoplay)
+        return True
+
+    def _load_lyrics_for(self, track: Track) -> tuple[Lyrics | None, str, bool]:
+        mapped = self._store.lrc_for(track.path)
+        manual_valid = bool(mapped and os.path.isfile(mapped))
+        lrc_path = mapped if manual_valid else ""
+        if not lrc_path:
+            sidecar = find_sidecar_lrc(track.path)
+            if sidecar is not None:
+                lrc_path = str(sidecar)
+        lyrics: Lyrics | None = None
+        if lrc_path:
+            try:
+                loaded = load_lyrics(lrc_path)
+                if loaded.lines:
+                    lyrics = loaded
+            except (OSError, ValueError):
+                lyrics = None
+        return lyrics, lrc_path, manual_valid
+
+    def _play_track(self, track: Track, *, autoplay: bool = True) -> None:
+        self._current_track = track
+        self._position_ms = 0
+        self._duration_ms = max(0, int(track.duration_ms or 0))
+        self._offset_ms = int(self._store.lyrics_offset(track.path))
+        self._lyrics, self._lrc_path, self._can_remove_lyrics = self._load_lyrics_for(track)
+        kind = _lyrics_kind(self._lyrics)
+        favorite = self._store.is_favorite(track.path)
+
+        self._now_page.set_track(track)
+        self._now_page.set_position(0)
+        self._now_page.set_duration(self._duration_ms)
+        self._now_page.set_favorite(favorite)
+        self._now_page.set_lyrics(
+            self._lyrics,
+            offset_ms=self._offset_ms,
+            can_remove=self._can_remove_lyrics and kind != "none",
+        )
+
+        self._bar.set_track(track)
+        self._bar.set_favorite(favorite)
+        self._bar.set_lyrics_state(kind)
+        self._bar.set_position(0)
+
+        self._player.load(track.path)
+        if autoplay:
+            self._player.play()
+        self._apply_playing(bool(autoplay and self._player_has_playback()))
+        if not self._playing:
+            self._library_page.set_active_track(track.path, False)
+
+        self._store.last_track = track.path
+        self.setWindowTitle(f"{track.title} · Love Your Song")
+        self._schedule_save()
+
+    def _player_has_playback(self) -> bool:
+        try:
+            return bool(self._player.is_playing())
+        except Exception:
+            return False
+
+    # --------------------------------------------------------------- controle
+    def toggle_play(self) -> None:
+        if self._current_track is None:
+            visible = self._library_page.visible_tracks() or self._tracks
+            if visible:
+                self.play_path(visible[0].path, context=[t.path for t in visible], autoplay=True)
+            else:
+                self.show_library()
+                self._toast.show_message(
+                    "Adicione uma pasta com músicas para começar a ouvir.", "info", 3200
+                )
+            return
+        self._player.toggle()
+        self._apply_playing(self._player_has_playback())
+
+    def next_track(self, manual: bool = True) -> None:
+        self._advance(manual=manual)
+
+    def _advance(self, *, manual: bool) -> None:
+        if self._queue.count == 0:
+            return
+        target = self._queue.next(manual=manual)
+        attempts = 0
+        while target is not None and normalize_key(target) not in self._tracks_by_key and attempts < self._queue.count:
+            attempts += 1
+            self._queue.remove(target)
+            target = self._queue.next(manual=manual)
+        track = self._tracks_by_key.get(normalize_key(target)) if target else None
+        if track is None:
+            if manual:
+                self._toast.show_message("Fim da fila.", "info", 2000)
+            else:
+                self._player.stop()
+                self._apply_playing(False)
+                end = self._duration_ms or self._position_ms
+                self._apply_position(end)
+            return
+        self._play_track(track, autoplay=True)
+
+    def previous_track(self) -> None:
+        if self._current_track is None:
+            return
+        if self._position_ms > RESTART_THRESHOLD_MS:
+            self._seek_to(0)
+            return
+        target = self._queue.previous()
+        track = self._tracks_by_key.get(normalize_key(target)) if target else None
+        if track is None:
+            self._seek_to(0)
+            return
+        self._play_track(track, autoplay=True)
+
+    def _seek_to(self, target_ms: int) -> None:
+        if self._current_track is None:
+            return
+        target = max(0, int(target_ms))
+        if self._duration_ms > 0:
+            target = min(target, self._duration_ms)
+        self._player.seek(target)
+        self._apply_position(target)
+
+    def _seek_relative(self, delta_ms: int) -> None:
+        if self._current_track is None:
+            return
+        self._seek_to(self._position_ms + delta_ms)
+
+    def _on_seek_requested(self, value_ms: int) -> None:
+        self._seek_to(value_ms)
+
+    def _on_line_activated(self, index: int) -> None:
+        if self._lyrics is None or not (0 <= index < len(self._lyrics.lines)):
+            return
+        line = self._lyrics.lines[index]
+        if line.start_ms is None:
+            return
+        self._seek_to(max(0, line.start_ms - self._offset_ms))
+
+    # --------------------------------------------------------------- posição
+    def _apply_position(self, position_ms: int) -> None:
+        position = max(0, int(position_ms))
+        if self._duration_ms > 0:
+            position = min(position, self._duration_ms)
+        self._position_ms = position
+        self._bar.set_position(position)
+        self._now_page.set_position(position)
+
+    def _on_position_changed(self, position_ms: int) -> None:
+        if self._current_track is None:
+            return
+        self._apply_position(position_ms)
+
+    def _on_duration_changed(self, duration_ms: int) -> None:
+        if self._current_track is None or duration_ms <= 0:
+            return
+        self._duration_ms = int(duration_ms)
+        self._bar.set_duration(self._duration_ms)
+        self._now_page.set_duration(self._duration_ms)
+
+    def _tick(self) -> None:
+        if self._current_track is None:
+            return
+        try:
+            position = int(self._player.position())
+        except Exception:
+            return
+        if position != self._position_ms:
+            self._apply_position(position)
+
+    def _on_playing_changed(self, playing: bool) -> None:
+        self._apply_playing(bool(playing))
+
+    def _apply_playing(self, playing: bool) -> None:
+        playing = bool(playing and self._current_track is not None)
+        self._playing = playing
+        self._bar.set_playing(playing)
+        if self._current_track is not None:
+            self._library_page.set_active_track(self._current_track.path, playing)
+        else:
+            self._library_page.set_active_track(None, False)
+        if playing:
+            if not self._tick_timer.isActive():
+                self._tick_timer.start()
+        else:
+            self._tick_timer.stop()
+
+    def _on_ended(self) -> None:
+        if self._current_track is None:
+            return
+        if self._queue.repeat == "one":
+            self._seek_to(0)
+            self._player.play()
+            self._apply_playing(self._player_has_playback())
+            return
+        self._advance(manual=False)
+
+    def _on_player_error(self, message: str) -> None:
+        text = (message or "Não foi possível reproduzir este arquivo de áudio.").strip()
+        self._toast.show_message(f"Erro ao reproduzir: {text}", "error", 4400)
+        self._apply_playing(False)
+
+    # ---------------------------------------------------------------- volume
+    def _on_volume_changed(self, value: int) -> None:
+        volume = max(0, min(100, int(value)))
+        was_muted = self._muted
+        if was_muted and volume > 0:
+            self._muted = False
+            self._bar.set_muted(False)
+        self._store.volume = volume
+        self._player.set_volume(0 if self._muted else volume)
+        self._bar.set_volume(volume)
+        self._schedule_save()
+
+    def _nudge_volume(self, delta: int) -> None:
+        volume = max(0, min(100, self._store.volume + int(delta)))
+        if self._muted and volume > 0:
+            self._muted = False
+            self._bar.set_muted(False)
+        self._store.volume = volume
+        self._player.set_volume(0 if self._muted else volume)
+        self._bar.set_volume(volume)
+        self._schedule_save()
+
+    def toggle_mute(self) -> None:
+        self._muted = not self._muted
+        self._bar.set_muted(self._muted)
+        self._player.set_volume(0 if self._muted else self._store.volume)
+
+    # ------------------------------------------------------- modos de fila
+    def toggle_shuffle(self) -> None:
+        enabled = not self._queue.shuffle
+        self._queue.set_shuffle(enabled)
+        self._store.shuffle = enabled
+        self._bar.set_shuffle(enabled)
+        self._schedule_save()
+        self._toast.show_message(
+            "Modo aleatório ativado." if enabled else "Modo aleatório desativado.", "info", 1700
+        )
+
+    def cycle_repeat(self) -> None:
+        order = list(REPEAT_MODES)
+        current = self._queue.repeat if self._queue.repeat in order else "off"
+        mode = order[(order.index(current) + 1) % len(order)]
+        self._queue.set_repeat(mode)
+        self._store.repeat = mode
+        self._bar.set_repeat(mode)
+        self._schedule_save()
+        messages = {
+            "off": "Repetição desligada.",
+            "all": "Repetindo toda a fila.",
+            "one": "Repetindo esta música.",
+        }
+        self._toast.show_message(messages[mode], "info", 1700)
+
+    # ------------------------------------------------------------- favoritas
+    def toggle_favorite(self, path: str | Path) -> bool:
+        key = normalize_key(path)
+        favorite = self._store.toggle_favorite(path)
+        if favorite:
+            self._favorites.add(key)
+        else:
+            self._favorites.discard(key)
+        self._library_page.set_favorite_keys(self._favorites)
+        self._refresh_sidebar()
+        if self._current_track is not None and normalize_key(self._current_track.path) == key:
+            self._bar.set_favorite(favorite)
+            self._now_page.set_favorite(favorite)
+        self._store.save()
+        return favorite
+
+    def _on_now_favorite(self) -> None:
+        if self._current_track is not None:
+            self.toggle_favorite(self._current_track.path)
+
+    def _on_bar_favorite(self) -> None:
+        if self._current_track is not None:
+            self.toggle_favorite(self._current_track.path)
+
+    # ----------------------------------------------------------------- letras
+    def choose_lyrics_file(self) -> None:
+        if self._current_track is None:
+            self._toast.show_message("Toque uma música primeiro para associar a letra.", "info", 2800)
+            return
+        start_dir = self._last_lrc_dir or self._current_track.folder
+        if not os.path.isdir(start_dir):
+            start_dir = self._current_track.folder
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Escolher arquivo de letra (.lrc)",
+            start_dir,
+            "Letras LRC (*.lrc);;Todos os arquivos (*)",
+        )
+        if path:
+            self._last_lrc_dir = str(Path(path).parent)
+            self.associate_lyrics(path)
+
+    def associate_lyrics(self, lrc_path: str | Path, track_path: str | Path | None = None) -> bool:
+        track = (
+            self._track_for_path(track_path)
+            if track_path is not None
+            else self._current_track
+        )
+        if track is None:
+            self._toast.show_message("Toque uma música primeiro para associar a letra.", "info", 2800)
+            return False
+        candidate = absolute_path(lrc_path)
+        if not os.path.isfile(candidate):
+            self._toast.show_message("Arquivo .lrc não encontrado.", "error", 3200)
+            return False
+        try:
+            lyrics = load_lyrics(candidate)
+        except (OSError, ValueError):
+            lyrics = None
+        if lyrics is None or not lyrics.lines:
+            self._toast.show_message("Não foi possível ler esse arquivo .lrc.", "error", 3600)
+            return False
+
+        key = normalize_key(track.path)
+        self._store.set_lrc(track.path, candidate)
+        self._store.set_lyrics_offset(track.path, 0)
+        state = _lyrics_kind(lyrics)
+        self._lrc_states[key] = state
+        self._library_page.set_lrc_states(self._lrc_states)
+        self._last_lrc_dir = str(Path(candidate).parent)
+
+        if self._current_track is not None and normalize_key(self._current_track.path) == key:
+            self._lyrics = lyrics
+            self._lrc_path = candidate
+            self._can_remove_lyrics = True
+            self._offset_ms = 0
+            self._now_page.set_lyrics(lyrics, offset_ms=0, can_remove=True)
+            self._bar.set_lyrics_state(state)
+        self._store.save()
+        if state == "synced":
+            self._toast.show_message("Letra sincronizada associada com sucesso.", "success", 2800)
+        else:
+            self._toast.show_message("Letra associada (sem marcações de tempo).", "success", 2800)
+        return True
+
+    def disconnect_lyrics(self) -> bool:
+        track = self._current_track
+        if track is None:
+            return False
+        self._store.clear_lrc(track.path)
+        key = normalize_key(track.path)
+        self._lyrics, self._lrc_path, self._can_remove_lyrics = self._load_lyrics_for(track)
+        kind = _lyrics_kind(self._lyrics)
+        if kind == "none":
+            self._lrc_states.pop(key, None)
+        else:
+            self._lrc_states[key] = kind
+        self._offset_ms = int(self._store.lyrics_offset(track.path))
+        self._library_page.set_lrc_states(self._lrc_states)
+        self._now_page.set_lyrics(self._lyrics, offset_ms=self._offset_ms, can_remove=False)
+        self._bar.set_lyrics_state(kind)
+        self._store.save()
+        self._toast.show_message("Letra desvinculada. O arquivo .lrc não foi apagado.", "info", 3200)
+        return True
+
+    def step_lyrics_offset(self, delta_ms: int) -> int:
+        track = self._current_track
+        if track is None or self._lyrics is None:
+            return self._offset_ms
+        target = max(MIN_OFFSET_MS, min(MAX_OFFSET_MS, self._offset_ms + int(delta_ms)))
+        if target == self._offset_ms:
+            self._toast.show_message("Limite de ajuste da letra atingido.", "info", 1800)
+            return self._offset_ms
+        self._offset_ms = target
+        self._store.set_lyrics_offset(track.path, target)
+        self._now_page.set_offset_ms(target)
+        self._schedule_save()
+        return target
+
+    def _on_lyrics_requested(self) -> None:
+        if self._current_track is not None:
+            self.show_now_playing()
+        else:
+            self.show_library()
+            self._toast.show_message(
+                "Escolha uma música na biblioteca para ver a letra.", "info", 2400
+            )
+
+    # ------------------------------------------------------- menu de contexto
+    def _build_track_menu(self, track: Track) -> tuple[QMenu, dict[str, object]]:
+        favorite = self._store.is_favorite(track.path)
+        mapped = self._store.lrc_for(track.path)
+        has_manual = bool(mapped and os.path.isfile(mapped))
+
+        menu = QMenu(self)
+        actions: dict[str, object] = {}
+        actions["play"] = menu.addAction(icons.icon("play", theme.ACCENT, 14), "Tocar agora")
+        actions["favorite"] = menu.addAction(
+            icons.icon("heart-filled" if favorite else "heart", "#FF9A8B" if favorite else theme.TEXT_SOFT, 14),
+            "Remover das favoritas" if favorite else "Favoritar",
+        )
+        menu.addSeparator()
+        actions["associate"] = menu.addAction(icons.icon("link", theme.TEXT_SOFT, 14), "Associar letra .lrc…")
+        if has_manual:
+            actions["disconnect"] = menu.addAction(icons.icon("x", theme.DANGER, 14), "Desvincular letra")
+        menu.addSeparator()
+        actions["open_folder"] = menu.addAction(icons.icon("folder", theme.TEXT_SOFT, 14), "Abrir pasta")
+        return menu, actions
+
+    def _on_track_context(self, path: str, global_pos: QPoint) -> None:
+        track = self._tracks_by_key.get(normalize_key(path))
+        if track is None:
+            return
+        menu, actions = self._build_track_menu(track)
+        chosen = menu.exec(global_pos)
+        if chosen is None:
+            return
+        for key, action in actions.items():
+            if chosen is action:
+                self._handle_track_context_choice(track, key)
+                break
+
+    def _handle_track_context_choice(self, track: Track, key: str) -> None:
+        if key == "play":
+            context = [t.path for t in self._library_page.visible_tracks()]
+            self.play_path(track.path, context=context or None, autoplay=True)
+            return
+        if key == "favorite":
+            self.toggle_favorite(track.path)
+            return
+        if key == "associate":
+            is_current = (
+                self._current_track is not None
+                and normalize_key(self._current_track.path) == normalize_key(track.path)
+            )
+            if is_current:
+                self.choose_lyrics_file()
+            else:
+                self.choose_lyrics_for(track.path)
+            return
+        if key == "disconnect":
+            is_current = (
+                self._current_track is not None
+                and normalize_key(self._current_track.path) == normalize_key(track.path)
+            )
+            if is_current:
+                self.disconnect_lyrics()
+                return
+            self._store.clear_lrc(track.path)
+            norm = normalize_key(track.path)
+            sidecar = find_sidecar_lrc(track.path)
+            state = ""
+            if sidecar is not None:
+                try:
+                    state = _lyrics_kind(load_lyrics(sidecar))
+                except (OSError, ValueError):
+                    state = ""
+            if state in ("synced", "plain"):
+                self._lrc_states[norm] = state
+            else:
+                self._lrc_states.pop(norm, None)
+            self._library_page.set_lrc_states(self._lrc_states)
+            self._store.save()
+            self._toast.show_message("Letra desvinculada. O arquivo .lrc não foi apagado.", "info", 3200)
+            return
+        if key == "open_folder":
+            folder = track.folder
+            if os.path.isdir(folder):
+                QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    def choose_lyrics_for(self, track_path: str) -> None:
+        track = self._track_for_path(track_path)
+        if track is None:
+            return
+        start_dir = self._last_lrc_dir or track.folder
+        if not os.path.isdir(start_dir):
+            start_dir = track.folder
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            f"Escolher letra .lrc para “{track.title}”",
+            start_dir,
+            "Letras LRC (*.lrc);;Todos os arquivos (*)",
+        )
+        if path:
+            self._last_lrc_dir = str(Path(path).parent)
+            self.associate_lyrics(path, track.path)
+
+    # ------------------------------------------------------------ arrastar
+    def dragEnterEvent(self, event) -> None:  # noqa: N802
+        mime = event.mimeData()
+        if mime is not None and mime.hasUrls() and any(url.isLocalFile() for url in mime.urls()):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if event.mimeData() is not None and event.mimeData().hasUrls():
+            event.acceptProposedAction()
+            return
+        super().dragMoveEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
+        mime = event.mimeData()
+        if mime is None or not mime.hasUrls():
+            super().dropEvent(event)
+            return
+        paths = [url.toLocalFile() for url in mime.urls() if url.isLocalFile()]
+        if paths:
+            self.handle_dropped_paths(paths)
+            event.acceptProposedAction()
+            return
+        super().dropEvent(event)
+
+    def handle_dropped_paths(self, paths: list[str]) -> None:
+        folders: list[str] = []
+        lrc_files: list[str] = []
+        audio_files: list[str] = []
+        for raw in paths:
+            if not raw:
+                continue
+            candidate = absolute_path(raw)
+            if os.path.isdir(candidate):
+                folders.append(candidate)
+            elif looks_like_lrc(candidate):
+                lrc_files.append(candidate)
+            elif is_supported_audio(candidate) and os.path.isfile(candidate):
+                audio_files.append(candidate)
+
+        if folders:
+            for folder in folders:
+                self.add_folder(folder)
+
+        if audio_files:
+            before = len(self._tracks)
+            dropped: list[str] = []
+            for audio in audio_files:
+                track = self._track_for_path(audio, allow_read=True)
+                if track is not None:
+                    dropped.append(track.path)
+            if len(self._tracks) != before:
+                # Faixas arrastadas de fora da biblioteca entram na lista só nesta sessão.
+                self._library_page.set_tracks(self._tracks)
+                self._library_page.set_favorite_keys(self._favorites)
+                self._library_page.set_lrc_states(self._lrc_states)
+                self._refresh_sidebar()
+            if dropped:
+                self.play_path(dropped[0], context=dropped, autoplay=True)
+
+        if lrc_files:
+            self.associate_lyrics(lrc_files[0])
+
+    # ------------------------------------------------------------- atalhos
+    def _text_input_focused(self) -> bool:
+        focus = self.focusWidget()
+        return isinstance(focus, QLineEdit)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802
+        if self._text_input_focused():
+            if event.key() == Qt.Key.Key_Escape:
+                self.focusWidget().clearFocus()
+                event.accept()
+                return
+            super().keyPressEvent(event)
+            return
+
+        key = event.key()
+        mods = event.modifiers()
+        ctrl = bool(mods & Qt.KeyboardModifier.ControlModifier)
+        alt = bool(mods & Qt.KeyboardModifier.AltModifier)
+        shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
+
+        if ctrl and not alt:
+            if key == Qt.Key.Key_O:
+                self.choose_folder()
+                event.accept()
+                return
+            if key == Qt.Key.Key_L:
+                self.choose_lyrics_file()
+                event.accept()
+                return
+            if key == Qt.Key.Key_F:
+                self.show_library()
+                self._show_library_page()
+                self._sidebar.set_active_nav(
+                    "favorites" if self._filter_mode == "favorites" else "library"
+                )
+                self._library_page.focus_search()
+                event.accept()
+                return
+            if key == Qt.Key.Key_Left and not shift:
+                self.previous_track()
+                event.accept()
+                return
+            if key == Qt.Key.Key_Right and not shift:
+                self.next_track(manual=True)
+                event.accept()
+                return
+
+        if ctrl or alt:
+            super().keyPressEvent(event)
+            return
+
+        if key == Qt.Key.Key_Space:
+            self.toggle_play()
+            event.accept()
+            return
+        if key == Qt.Key.Key_Left:
+            self._seek_relative(-SEEK_STEP_MS)
+            event.accept()
+            return
+        if key == Qt.Key.Key_Right:
+            self._seek_relative(SEEK_STEP_MS)
+            event.accept()
+            return
+        if key == Qt.Key.Key_Up:
+            self._nudge_volume(5)
+            event.accept()
+            return
+        if key == Qt.Key.Key_Down:
+            self._nudge_volume(-5)
+            event.accept()
+            return
+        if key == Qt.Key.Key_M:
+            self.toggle_mute()
+            event.accept()
+            return
+        if key == Qt.Key.Key_F:
+            if self._current_track is not None:
+                self.toggle_favorite(self._current_track.path)
+            event.accept()
+            return
+        if key == Qt.Key.Key_R:
+            self.cycle_repeat()
+            event.accept()
+            return
+        if key == Qt.Key.Key_S:
+            self.toggle_shuffle()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    # ---------------------------------------------------------- persistência
+    def _schedule_save(self) -> None:
+        self._save_timer.start()
+
+    def _save_now(self) -> None:
+        self._save_timer.stop()
+        self._store.save()
+
+    # ------------------------------------------------------------- eventos
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched is self._stack and event.type() == QEvent.Type.Resize:
+            self._toast.reposition()
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._toast.reposition()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not self._title_bar_applied:
+            self._title_bar_applied = True
+            theme.apply_dark_title_bar(self)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._tick_timer.stop()
+        try:
+            shutdown = getattr(self._player, "shutdown", None)
+            if callable(shutdown):
+                shutdown()
+        except Exception:
+            pass
+        thread = self._scan_thread
+        if thread is not None and thread.isRunning():
+            thread.requestInterruption()
+            thread.wait(4000)
+        self._scan_thread = None
+        self._save_now()
+        super().closeEvent(event)

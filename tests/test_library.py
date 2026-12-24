@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from conftest import write_mp3_with_tags, write_wav
+from loveyoursong.core.library import (
+    Track,
+    find_folder_cover,
+    is_supported_audio,
+    read_cover_art,
+    read_track,
+    scan_folders,
+)
+
+
+def test_read_track_tags_duration_and_cover(music_dir: Path) -> None:
+    cover = b"\x89PNG\r\n\x1a\nconteudo-fake"
+    path = write_mp3_with_tags(music_dir / "faixa.mp3", cover=cover)
+    track = read_track(path)
+    assert track.title == "Minha Música"
+    assert track.artist == "Artista Teste"
+    assert track.album == "Álbum Teste"
+    assert track.track_no == 3
+    assert track.format == "MP3"
+    assert track.duration_ms > 0
+    assert track.sample_rate == 44100
+    assert track.size == path.stat().st_size
+    assert read_cover_art(path) == cover
+    assert "minha musica" in track.search_blob()
+    assert "kHz" in track.format_label
+
+
+def test_read_track_falls_back_to_filename_and_survives_corrupt_file(music_dir: Path) -> None:
+    broken = music_dir / "Artista Desconhecido - Título Bonito.mp3"
+    broken.write_bytes(b"isto nao e um mp3")
+    track = read_track(broken)
+    assert track.title == "Título Bonito"
+    assert track.artist == "Artista Desconhecido"
+    assert track.duration_ms == 0
+    assert read_cover_art(broken) is None
+
+
+def test_wav_without_tags_gets_filename_title(music_dir: Path) -> None:
+    path = write_wav(music_dir / "Só o nome.wav", seconds=0.5)
+    track = read_track(path)
+    assert track.title == "Só o nome"
+    assert track.artist == ""
+    assert track.format == "WAV"
+    assert abs(track.duration_ms - 500) <= 5
+
+
+def test_folder_cover_lookup(music_dir: Path) -> None:
+    (music_dir / "Cover.JPG").write_bytes(b"img")
+    assert find_folder_cover(music_dir / "x.mp3") == music_dir / "Cover.JPG"
+    other = music_dir / "sem"
+    other.mkdir()
+    assert find_folder_cover(other / "x.mp3") is None
+
+
+def test_supported_audio_extensions() -> None:
+    assert is_supported_audio("a.MP3") and is_supported_audio("b.flac") and is_supported_audio("c.m4a")
+    assert not is_supported_audio("capa.jpg") and not is_supported_audio("letra.lrc")
+
+
+def test_scan_folders_recursive_cache_and_changes(tmp_path: Path) -> None:
+    folder = tmp_path / "lib"
+    sub = folder / "sub"
+    sub.mkdir(parents=True)
+    first = write_mp3_with_tags(folder / "b.mp3", title="Zebra")
+    second = write_wav(sub / "a.wav", seconds=0.2)
+    (folder / "ignorar.txt").write_text("x")
+    (folder / ".oculta").mkdir()
+
+    result = scan_folders([folder])
+    assert {Path(t.path).name for t in result.tracks} == {"a.wav", "b.mp3"}
+    assert [t.title for t in result.tracks] == ["a", "Zebra"]  # ordenação natural por título
+    assert result.read_count == 2 and result.reused_count == 0
+
+    again = scan_folders([folder], result.cache)
+    assert again.reused_count == 2 and again.read_count == 0
+    assert again.tracks == result.tracks
+
+    # Conteúdo alterado => relê só aquela faixa.
+    write_mp3_with_tags(folder / "b.mp3", title="Zebra Nova")
+    os.utime(first, (first.stat().st_atime, first.stat().st_mtime + 5))
+    changed = scan_folders([folder], result.cache)
+    assert changed.read_count == 1 and changed.reused_count == 1
+    assert [t.title for t in changed.tracks] == ["a", "Zebra Nova"]
+
+    # Pasta pai + subpasta duplicada não duplica faixas.
+    dup = scan_folders([folder, sub], changed.cache)
+    assert len(dup.tracks) == 2
+    assert scan_folders([tmp_path / "nao-existe"]).tracks == []
+
+
+def test_track_roundtrip_dict() -> None:
+    track = Track(path="C:/x.mp3", title="Oi", artist="A", duration_ms=1234)
+    assert Track.from_dict(track.to_dict()) == track
+    partial = Track.from_dict({"path": "y.flac", "title": "Y", "extra": 1})
+    assert partial.artist == "" and partial.duration_ms == 0

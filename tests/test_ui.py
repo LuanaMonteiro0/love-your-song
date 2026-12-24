@@ -1,0 +1,929 @@
+"""Testes de integração da interface (Qt em modo offscreen, player simulado)."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QLineEdit
+
+from loveyoursong.core.store import Store, absolute_path, normalize_key
+from loveyoursong.ui.main_window import MainWindow
+
+from conftest import write_mp3_with_tags
+
+SYNCED_LRC = """[ti:Beta]
+[ar:Artista Dois]
+[00:02.00]Primeira linha da letra
+[00:05.50]Segunda linha da letra
+[00:09.00]Terceira linha da letra
+"""
+
+PLAIN_LRC = """Uma letra simples
+sem nenhuma marcação de tempo
+"""
+
+
+class FakePlayer(QObject):
+    """Imita o AudioPlayer sem tocar áudio de verdade."""
+
+    positionChanged = Signal(int)
+    durationChanged = Signal(int)
+    playingChanged = Signal(bool)
+    ended = Signal()
+    errorOccurred = Signal(str)
+
+    def __init__(self, duration_ms: int = 180_000) -> None:
+        super().__init__()
+        self.duration_ms = duration_ms
+        self.loaded: str | None = None
+        self.loads: list[str] = []
+        self._playing = False
+        self._position = 0
+        self._volume = 85
+        self.seeks: list[int] = []
+        self.stopped = 0
+        self.shutdown_called = False
+
+    # -- API equivalente ao AudioPlayer ------------------------------------
+    def load(self, path) -> None:
+        self.loaded = str(path)
+        self.loads.append(str(path))
+        self._position = 0
+        self._playing = False
+        self.durationChanged.emit(self.duration_ms)
+
+    def unload(self) -> None:
+        self.loaded = None
+        self._playing = False
+
+    def shutdown(self) -> None:
+        self.shutdown_called = True
+        self._playing = False
+
+    def has_media(self) -> bool:
+        return self.loaded is not None
+
+    def play(self) -> None:
+        self._playing = True
+        self.playingChanged.emit(True)
+
+    def pause(self) -> None:
+        self._playing = False
+        self.playingChanged.emit(False)
+
+    def stop(self) -> None:
+        self.stopped += 1
+        self._playing = False
+        self.playingChanged.emit(False)
+
+    def toggle(self) -> None:
+        if self._playing:
+            self.pause()
+        else:
+            self.play()
+
+    def seek(self, ms: int) -> None:
+        self._position = max(0, int(ms))
+        self.seeks.append(self._position)
+        self.positionChanged.emit(self._position)
+
+    def skip(self, delta_ms: int) -> None:
+        self.seek(self._position + int(delta_ms))
+
+    def set_volume(self, percent: int) -> None:
+        self._volume = int(percent)
+
+    def volume(self) -> int:
+        return self._volume
+
+    def position(self) -> int:
+        return self._position
+
+    def duration(self) -> int:
+        return self.duration_ms
+
+    def is_playing(self) -> bool:
+        return self._playing
+
+    # -- helpers de teste ---------------------------------------------------
+    def advance(self, ms: int) -> None:
+        self._position = int(ms)
+        self.positionChanged.emit(self._position)
+
+    def finish(self) -> None:
+        self._position = self.duration_ms
+        self._playing = False
+        self.playingChanged.emit(False)
+        self.ended.emit()
+
+
+@pytest.fixture(scope="module")
+def qapp():
+    from loveyoursong.app import create_app
+
+    app = create_app([])
+    yield app
+
+
+@pytest.fixture
+def make_window(qapp, tmp_path):
+    created: list[MainWindow] = []
+
+    def factory(folder: str | Path | None = None, *, last_track: str | Path | None = None):
+        index = len(created)
+        store = Store(tmp_path / f"data{index}" / "store.json")
+        if folder is not None:
+            store.add_folder(str(folder))
+        if last_track is not None:
+            store.last_track = str(last_track)
+        player = FakePlayer()
+        window = MainWindow(store, player=player, autostart=False)
+        window.show()
+        qapp.processEvents()
+        created.append(window)
+        return window, store, player
+
+    yield factory
+    for window in created:
+        window._save_timer.stop()
+        window._tick_timer.stop()
+        window.close()
+    qapp.processEvents()
+
+
+def run_scan(app, window: MainWindow, timeout: float = 15.0) -> None:
+    window.start_scan()
+    deadline = time.time() + timeout
+    while window._scan_thread is not None and time.time() < deadline:
+        app.processEvents()
+        time.sleep(0.005)
+    app.processEvents()
+    assert window._scan_thread is None, "a varredura não terminou a tempo"
+
+
+@pytest.fixture
+def library(qapp, tmp_path):
+    """Pasta com três faixas: Alfa, Beta (letra sincronizada) e Gama (letra simples)."""
+    folder = tmp_path / "musicas"
+    folder.mkdir()
+    alfa = write_mp3_with_tags(folder / "01 - Alfa.mp3", title="Alfa", artist="Artista Um", album="Álbum Um")
+    beta = write_mp3_with_tags(folder / "02 - Beta.mp3", title="Beta", artist="Artista Dois", album="Álbum Dois")
+    gama = write_mp3_with_tags(folder / "03 - Gama.mp3", title="Gama", artist="Artista Três", album="Álbum Três")
+    (folder / "02 - Beta.lrc").write_text(SYNCED_LRC, encoding="utf-8")
+    (folder / "03 - Gama.lrc").write_text(PLAIN_LRC, encoding="utf-8")
+    return folder, [alfa, beta, gama]
+
+
+# ------------------------------------------------------------------ estados
+def test_startup_empty_state(make_window):
+    window, store, player = make_window()
+
+    assert window.windowTitle() == "Love Your Song"
+    assert window._stack.currentWidget() is window.library_page
+    assert window.sidebar.current_nav() == "library"
+    assert window.tracks == []
+    assert window.library_page.visible_count() == 0
+    assert window.current_track is None
+    assert not window.is_playing()
+    assert player.loaded is None
+    # Botão de tocar desabilitado sem faixa; volume inicial aplicado.
+    assert not window.bar._play.isEnabled()
+    assert player.volume() == store.volume == 85
+    # Clicar em tocar sem música nenhuma apenas orienta o usuário.
+    window.toggle_play()
+    assert window._toast.isVisible() or window._toast._text != ""
+    assert window._stack.currentWidget() is window.library_page
+    # Tocar letra sem faixa também orienta.
+    assert window.associate_lyrics(Path("inexistente.lrc")) is False
+
+
+def test_scan_populates_library_and_restores_last_track(qapp, make_window, library):
+    folder, files = library
+    beta = files[1]
+    window, store, player = make_window(folder, last_track=beta)
+
+    run_scan(qapp, window)
+
+    assert [t.title for t in window.tracks] == ["Alfa", "Beta", "Gama"]
+    states = window.lrc_states
+    assert states[normalize_key(beta)] == "synced"
+    assert states[normalize_key(files[2])] == "plain"
+    assert normalize_key(files[0]) not in states
+    assert window.library_page.visible_count() == 3
+    assert window.library_page.delegate.lrc_states == states
+    assert window.library_page._subtitle.text().startswith("3 músicas")
+
+    # Última faixa ouvida é preparada sem tocar.
+    assert window.current_track is not None
+    assert window.current_track.title == "Beta"
+    assert player.loaded == absolute_path(beta)
+    assert not window.is_playing()
+    assert window.queue.current_index == 1
+    assert window.queue.count == 3
+    assert window.windowTitle() == "Beta · Love Your Song"
+    assert window.bar._title.text() == "Beta"
+    assert window.bar._lyrics_button.text() == "  Letra LRC"
+    # Continua na biblioteca, não pula para "Tocando agora".
+    assert window._stack.currentWidget() is window.library_page
+    # Letra veio do arquivo ao lado do áudio; não há vínculo manual para remover.
+    assert window.current_lyrics() is not None
+    assert len(window.current_lyrics().lines) == 3
+    assert window.current_lyrics().synced
+    assert window.now_page._remove_button.isHidden() is True
+
+
+def test_now_playing_lyrics_states_for_plain_and_missing(make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+
+    window.play_path(files[2])
+    assert window.current_track.title == "Gama"
+    assert window.current_lyrics() is not None
+    assert not window.current_lyrics().synced
+    assert window.bar._lyrics_button.text() == "  Letra"
+    # Letra sem sincronia não mostra o ajuste de tempo.
+    assert window.now_page._offset_control.isHidden()
+
+    window.play_path(files[0])
+    assert window.current_lyrics() is None
+    assert window.bar._lyrics_button.text() == "  Sem letra"
+    assert window.now_page._empty_lyrics.isVisibleTo(window.now_page)
+
+    window.show_now_playing()
+    assert window._stack.currentWidget() is window.now_page
+    assert window.sidebar.current_nav() == "now_playing"
+    window.show_library()
+    assert window._stack.currentWidget() is window.library_page
+    assert window.sidebar.current_nav() == "library"
+
+
+def _app():
+    from PySide6.QtWidgets import QApplication
+
+    return QApplication.instance()
+
+
+# ------------------------------------------------------------------ tocar
+def test_play_flow_queue_and_transport(make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+
+    window.library_page.playRequested.emit(absolute_path(files[1]))
+    assert window.current_track.title == "Beta"
+    assert window.is_playing()
+    assert player.loaded == absolute_path(files[1])
+    assert [Path(p).name for p in window.queue.items] == ["01 - Alfa.mp3", "02 - Beta.mp3", "03 - Gama.mp3"]
+    assert window.queue.current_index == 1
+    assert window.queue.current == absolute_path(files[1])
+    assert store.last_track == absolute_path(files[1])
+    assert window.library_page.delegate.playing_key == normalize_key(files[1])
+    assert window.library_page.delegate.playing is True
+    assert window.bar._play.is_playing()
+
+    # Pausa e retomada.
+    window.toggle_play()
+    assert not window.is_playing() and not player.is_playing()
+    assert window.library_page.delegate.playing is False
+    window.toggle_play()
+    assert window.is_playing() and player.is_playing()
+
+    # Próxima e anterior.
+    window.next_track(manual=True)
+    assert window.current_track.title == "Gama"
+    assert window.is_playing()
+    assert window.queue.current_index == 2
+    window.previous_track()
+    assert window.current_track.title == "Beta"
+
+    # Com repetição desligada, "próxima" no fim da fila não sai da última.
+    window.play_path(files[2], context=[str(p) for p in files])
+    window.next_track(manual=True)
+    assert window.current_track.title == "Gama"
+    assert window.is_playing()
+
+    # Voltar com a música já avançada reinicia a mesma faixa.
+    player.advance(42_000)
+    window.previous_track()
+    assert window.current_track.title == "Gama"
+    assert player.position() == 0
+    assert window.bar._elapsed.text() == "0:00"
+
+    # Com a música no início, "anterior" volta de verdade.
+    window.previous_track()
+    assert window.current_track.title == "Beta"
+
+    # Busca no áudio pela barra.
+    window.bar.seekRequested.emit(6_000)
+    assert player.position() == 6_000
+    assert window.bar._seek.value() == 6_000
+    assert window.now_page.lyrics_view.active_index() == 1
+
+
+def test_ended_behaviour_with_repeat_modes(make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    window.play_path(files[1])
+    assert window.queue.repeat == "off" and window.bar._repeat.is_active() is False
+
+    # off -> all
+    window.cycle_repeat()
+    assert window.queue.repeat == "all" and store.repeat == "all"
+    assert window.bar._repeat.is_active() is True
+
+    # Com "all", terminar a última faixa volta para a primeira.
+    window.play_path(files[2], context=[str(p) for p in files])
+    player.finish()
+    assert window.current_track.title == "Alfa"
+    assert window.is_playing() and player.is_playing()
+
+    # all -> one
+    window.cycle_repeat()
+    assert window.queue.repeat == "one" and store.repeat == "one"
+    assert window.bar._repeat._icon_name == "repeat-one"
+    player.advance(90_000)
+    player.finish()
+    assert window.current_track.title == "Alfa"
+    assert window.is_playing() and player.position() == 0
+
+    # one -> off
+    window.cycle_repeat()
+    assert window.queue.repeat == "off" and store.repeat == "off"
+    window.play_path(files[2], context=[str(p) for p in files])
+    player.finish()
+    assert not window.is_playing()
+    assert player.stopped >= 1
+    assert window.current_track.title == "Gama"  # continua selecionada, parada no fim
+
+
+def test_shuffle_toggle_keeps_current_first(make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    window.play_path(files[1])
+
+    window.toggle_shuffle()
+    assert window.queue.shuffle is True and store.shuffle is True
+    assert window.bar._shuffle.is_active() is True
+    order = window.queue.order
+    assert len(order) == 3
+    assert order[0] == window.queue.items.index(absolute_path(files[1]))
+    assert set(order) == {0, 1, 2}
+    assert window.queue.current_index == 1
+
+    window.toggle_shuffle()
+    assert window.queue.shuffle is False and store.shuffle is False
+    assert window.queue.order == [0, 1, 2]
+    assert window.queue.current_index == 1
+
+
+def test_player_error_shows_toast_and_stops(make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    window.play_path(files[0])
+    assert window.is_playing()
+
+    player.errorOccurred.emit("Arquivo corrompido")
+    assert not window.is_playing()
+    assert "Arquivo corrompido" in window._toast._text
+    assert window._toast._kind == "error"
+
+
+# ------------------------------------------------------------------ volume
+def test_volume_and_mute(make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+
+    window.bar.volumeChanged.emit(40)
+    assert store.volume == 40
+    assert player.volume() == 40
+
+    window.toggle_mute()
+    assert window.bar.is_muted() is True
+    assert player.volume() == 0
+    assert window.bar._mute._icon_name == "volume-mute"
+
+    # Mexer no volume enquanto está mudo reativa o som.
+    window.bar.volumeChanged.emit(60)
+    assert window.bar.is_muted() is False
+    assert player.volume() == 60
+    assert store.volume == 60
+
+    window.toggle_mute()
+    assert player.volume() == 0
+    window.toggle_mute()
+    assert player.volume() == 60
+    assert window.bar.is_muted() is False
+
+
+# ---------------------------------------------------------------- favoritas
+def test_favorites_toggle_and_filters(make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    alfa, beta, gama = files
+
+    window.play_path(beta)
+    window.bar.favoriteToggled.emit()
+    assert store.is_favorite(beta)
+    assert normalize_key(beta) in window.favorites
+    assert window.bar._favorite_button.is_active()
+    assert window.bar._favorite_button._icon_name == "heart-filled"
+    assert window.now_page._fav_button.isChecked()
+    assert window.now_page._fav_button.text() == "  Favorita"
+    assert Store(store.path).is_favorite(beta)  # já gravado no disco
+
+    # Favoritar pela lista (sinal do delegate).
+    window.library_page.favoriteRequested.emit(absolute_path(gama))
+    assert store.is_favorite(gama)
+    assert window.library_page.delegate.favorites == {normalize_key(beta), normalize_key(gama)}
+
+    # Favoritas pela barra lateral.
+    window._on_nav("favorites")
+    assert window._stack.currentWidget() is window.library_page
+    assert window.sidebar.current_nav() == "favorites"
+    assert window.library_page._title.text() == "Favoritas"
+    assert {t.title for t in window.library_page.visible_tracks()} == {"Beta", "Gama"}
+    assert window.library_page._subtitle.text().startswith("2 de 3 músicas")
+
+    # Favoritas + busca.
+    window.library_page.search_field.setText("gama")
+    assert [t.title for t in window.library_page.visible_tracks()] == ["Gama"]
+    window.library_page.search_field.setText("")
+    assert len(window.library_page.visible_tracks()) == 2
+
+    # Chips da biblioteca sincronizam a navegação lateral.
+    window.library_page.set_filter_mode("all")
+    assert window.sidebar.current_nav() == "library"
+    assert window.library_page.visible_count() == 3
+    window.library_page.set_filter_mode("with")
+    assert window.library_page._title.text() == "Com letra"
+    assert {t.title for t in window.library_page.visible_tracks()} == {"Beta", "Gama"}
+    window.library_page.set_filter_mode("without")
+    assert [t.title for t in window.library_page.visible_tracks()] == ["Alfa"]
+    window.library_page.set_filter_mode("all")
+
+    # Voltar para a biblioteca pela barra lateral.
+    window._on_nav("favorites")
+    window._on_nav("library")
+    assert window.sidebar.current_nav() == "library"
+    assert window.library_page._title.text() == "Biblioteca"
+    assert window.library_page.visible_count() == 3
+
+    # Busca ignora acentos e maiúsculas.
+    window.library_page.search_field.setText("ALBUM TRES")
+    assert [t.title for t in window.library_page.visible_tracks()] == ["Gama"]
+    window.library_page.search_field.setText("nao existe")
+    assert window.library_page.visible_count() == 0
+    window.library_page.clear_search()
+    assert window.library_page.visible_count() == 3
+
+    # Desfavoritar pelo painel "Tocando agora".
+    window.play_path(beta)
+    window.now_page.favoriteToggled.emit()
+    assert not store.is_favorite(beta)
+    assert not window.bar._favorite_button.is_active()
+    assert not window.now_page._fav_button.isChecked()
+
+
+def test_favorites_filter_empty_hint(make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    window._on_nav("favorites")
+    assert window.library_page.visible_count() == 0
+    assert "coração" in window.library_page._filter_hint.text()
+    assert window.library_page._chips["favorites"].text() == "Favoritas"
+
+
+# ------------------------------------------------------------------ pastas
+def test_folder_selection_and_nav_reset(make_window, tmp_path, library):
+    folder, files = library
+    other = tmp_path / "outra"
+    other.mkdir()
+    write_mp3_with_tags(other / "Extra.mp3", title="Extra", artist="Outro Artista")
+    window, store, player = make_window(folder)
+    store.add_folder(other)
+    run_scan(_app(), window)
+    assert window.library_page.visible_count() == 4
+
+    # Clicar numa pasta na barra lateral filtra a biblioteca.
+    window._on_folder_selected(folder)
+    assert window.library_page.current_folder_filter() == folder
+    assert window.sidebar.current_nav() == "library_folder"
+    assert {t.title for t in window.library_page.visible_tracks()} == {"Alfa", "Beta", "Gama"}
+    assert window.library_page._folder_chip.isHidden() is False
+
+    # Clicar em "Biblioteca" limpa o filtro de pasta.
+    window._on_nav("library")
+    assert window.library_page.current_folder_filter() is None
+    assert window.sidebar._active_folder == ""
+    assert window.library_page.visible_count() == 4
+
+    # O chip de pasta limpa o filtro e avisa a barra lateral.
+    window._on_folder_selected(other)
+    assert [t.title for t in window.library_page.visible_tracks()] == ["Extra"]
+    window._library_page._clear_folder_filter()
+    assert window.library_page.current_folder_filter() is None
+    assert window.sidebar._active_folder == ""
+    assert window.library_page.visible_count() == 4
+
+
+def test_add_and_remove_folder(make_window, tmp_path, library):
+    folder, files = library
+    window, store, player = make_window()
+
+    assert window.add_folder(folder) is True
+    assert store.folders == [absolute_path(folder)]
+    assert window._pending_folder == absolute_path(folder)
+    assert Path(store.path).is_file()
+    run_scan(_app(), window)
+    # A varredura já terminou dentro de add_folder + run_scan? Garante que foi carregada.
+    assert len(window.tracks) == 3
+    assert window.library_page.visible_count() == 3
+    assert "3 músicas" in window._toast._text
+    assert window._toast._kind == "success"
+    assert window.sidebar._nav_buttons["library"]._count == "3"
+    # Pasta aparece na barra lateral com a contagem.
+    assert [(f, c) for f, c in window.sidebar._folders] == [(absolute_path(folder), 3)]
+
+    # Repetir a pasta não duplica.
+    assert window.add_folder(folder) is False
+    assert "já está na biblioteca" in window._toast._text
+
+    # Pasta sem músicas: aviso amigável.
+    vazia = tmp_path / "vazia"
+    vazia.mkdir()
+    assert window.add_folder(vazia) is True
+    if window._pending_folder:
+        run_scan(_app(), window)
+    assert "Nenhuma música" in window._toast._text
+    assert normalize_key(vazia) in {normalize_key(f) for f in store.folders}
+
+    # Pasta inexistente.
+    assert window.add_folder(tmp_path / "nao_existe") is False
+    assert window._toast._kind == "error"
+
+    # Remover pasta: some da biblioteca, mas nada é apagado do disco.
+    assert window.remove_folder(folder) is True
+    run_scan(_app(), window)
+    assert absolute_path(folder) not in store.folders
+    assert window.tracks == []
+    assert window.library_page.visible_count() == 0
+    assert "removida da biblioteca" in window._toast._text
+    assert Path(files[0]).is_file()
+
+
+# ------------------------------------------------------------------ letras
+def test_lyrics_associate_offset_disconnect_and_click_seek(make_window, tmp_path, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    alfa, beta, gama = files
+
+    # Alfa não tem letra.
+    window.play_path(alfa)
+    assert window.current_lyrics() is None
+    assert window.bar._lyrics_button.text() == "  Sem letra"
+    assert window.now_page._empty_lyrics.isVisibleTo(window.now_page)
+
+    # Arquivos inválidos ou vazios são recusados sem alterar o vínculo.
+    empty = tmp_path / "vazia.lrc"
+    empty.write_text("", encoding="utf-8")
+    assert window.associate_lyrics(empty) is False
+    assert "Não foi possível ler" in window._toast._text
+    assert window.associate_lyrics(tmp_path / "sumiu.lrc") is False
+    assert "não encontrado" in window._toast._text
+    assert store.lrc_for(alfa) == ""
+
+    # Associa um .lrc sincronizado à faixa atual.
+    lrc = tmp_path / "Alfa.lrc"
+    lrc.write_text(SYNCED_LRC, encoding="utf-8")
+    assert window.associate_lyrics(lrc) is True
+    assert store.lrc_for(alfa) == absolute_path(lrc)
+    assert normalize_key(alfa) in window.lrc_states
+    assert window.lrc_states[normalize_key(alfa)] == "synced"
+    assert window.library_page.delegate.lrc_states[normalize_key(alfa)] == "synced"
+    assert window.current_lyrics() is not None and len(window.current_lyrics().lines) == 3
+    assert window.bar._lyrics_button.text() == "  Letra LRC"
+    assert "sincronizada" in window._toast._text
+    assert window.now_page._remove_button.isHidden() is False
+    assert window.now_page._offset_control.isHidden() is False
+    assert window.now_page._status_pill.text() == "SINCRONIZADA"
+    assert "Alfa.lrc" in Path(store.path).read_text(encoding="utf-8")
+
+    # Ajuste fino do tempo: +100ms adianta a letra; persiste no store.
+    assert window.step_lyrics_offset(100) == 100
+    assert window.now_page.lyrics_view_offset() == 100
+    assert window.now_page._offset_control._label.text() == "+0,1 s"
+    assert store.lyrics_offset(alfa) == 100
+    assert window.now_page.lyrics_view.offset_ms() == 100
+
+    # Clicar num verso busca o instante em que ele deve aparecer (início − ajuste).
+    window.now_page.lineActivated.emit(1)
+    assert player.position() == 5_500 - 100
+    assert window.bar._seek.value() == 5_500 - 100
+    assert window.now_page.lyrics_view.active_index() == 1
+    player.advance(5_300)
+    assert window.now_page.lyrics_view.active_index() == 0
+    player.advance(5_400)
+    assert window.now_page.lyrics_view.active_index() == 1
+
+    # Ajuste negativo e limites.
+    assert window.step_lyrics_offset(-300) == -200
+    assert window.now_page._offset_control._label.text() == "−0,2 s"
+    assert store.lyrics_offset(alfa) == -200
+    for _ in range(400):
+        window.step_lyrics_offset(100)
+    assert window.lyrics_offset_ms() == 30_000
+    assert window.step_lyrics_offset(100) == 30_000
+    assert "Limite" in window._toast._text
+
+    # Volta o ajuste para zero (sai do store).
+    assert window.step_lyrics_offset(-30_000) == 0
+    assert store.lyrics_offset(alfa) == 0
+    assert window.now_page._offset_control._label.text() == "0,0 s"
+
+    # Trocar de faixa recarrega a letra e o ajuste de cada música.
+    window.play_path(beta)
+    assert window.current_lyrics() is not None and window.current_lyrics().title == "Beta"
+    assert window.lyrics_offset_ms() == 0
+    assert window.now_page._remove_button.isHidden() is True  # letra veio do sidecar
+    window.play_path(alfa)
+    assert window.current_lyrics() is not None
+    assert window.now_page._remove_button.isHidden() is False
+
+    # Desvincular: a letra some (não há sidecar para Alfa) e o .lrc continua no disco.
+    assert window.disconnect_lyrics() is True
+    assert store.lrc_for(alfa) == ""
+    assert normalize_key(alfa) not in window.lrc_states
+    assert normalize_key(alfa) not in window.library_page.delegate.lrc_states
+    assert window.current_lyrics() is None
+    assert window.bar._lyrics_button.text() == "  Sem letra"
+    assert window.now_page._empty_lyrics.isVisibleTo(window.now_page)
+    assert window.now_page._remove_button.isHidden() is True
+    assert "não foi apagado" in window._toast._text
+    assert lrc.is_file()
+    assert "Alfa.lrc" not in Path(store.path).read_text(encoding="utf-8")
+
+
+def test_disconnect_falls_back_to_sidecar(make_window, tmp_path, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    beta = files[1]
+    window.play_path(beta)
+
+    other = tmp_path / "outra_letra.lrc"
+    other.write_text("[00:01.00]Outra letra\n[00:03.00]Segundo verso\n", encoding="utf-8")
+    assert window.associate_lyrics(other) is True
+    assert window.now_page._remove_button.isHidden() is False
+    assert window.current_lrc_path() == absolute_path(other)
+
+    # Ao desvincular, volta a valer o .lrc que está ao lado do áudio.
+    assert window.disconnect_lyrics() is True
+    assert store.lrc_for(beta) == ""
+    assert window.current_lyrics() is not None
+    assert Path(window.current_lyrics().source) == folder / "02 - Beta.lrc"
+    assert Path(window.current_lrc_path()) == folder / "02 - Beta.lrc"
+    assert window.now_page._remove_button.isHidden() is True
+    assert window.lrc_states[normalize_key(beta)] == "synced"
+
+
+def test_associate_lyrics_for_non_current_track(make_window, tmp_path, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    alfa = files[0]
+    lrc = tmp_path / "alfa.lrc"
+    lrc.write_text(SYNCED_LRC, encoding="utf-8")
+
+    assert window.associate_lyrics(lrc, alfa) is True
+    assert store.lrc_for(alfa) == absolute_path(lrc)
+    assert window.lrc_states[normalize_key(alfa)] == "synced"
+    # Nada foi carregado no player só por associar.
+    assert window.current_track is None
+    assert player.loaded is None
+    # Ao tocar depois, a letra já vem junto e pode ser desvinculada.
+    window.play_path(alfa)
+    assert window.current_lyrics() is not None
+    assert window.now_page._remove_button.isHidden() is False
+
+
+# ------------------------------------------------------------------ atalhos
+def test_keyboard_shortcuts(make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    window.play_path(files[1])
+    assert window.is_playing()
+    assert not isinstance(window.focusWidget(), QLineEdit)
+
+    QTest.keyClick(window, Qt.Key.Key_Space)
+    assert not window.is_playing()
+    QTest.keyClick(window, Qt.Key.Key_Space)
+    assert window.is_playing()
+
+    player.advance(10_000)
+    QTest.keyClick(window, Qt.Key.Key_Right)
+    assert player.position() == 15_000
+    QTest.keyClick(window, Qt.Key.Key_Left)
+    assert player.position() == 10_000
+
+    # Volume sobe/desce de 5 em 5.
+    QTest.keyClick(window, Qt.Key.Key_Down)
+    assert store.volume == 80
+    QTest.keyClick(window, Qt.Key.Key_Up)
+    assert store.volume == 85
+    QTest.keyClick(window, Qt.Key.Key_M)
+    assert window.bar.is_muted() and player.volume() == 0
+    QTest.keyClick(window, Qt.Key.Key_M)
+    assert not window.bar.is_muted() and player.volume() == 85
+
+    QTest.keyClick(window, Qt.Key.Key_S)
+    assert window.queue.shuffle is True
+    QTest.keyClick(window, Qt.Key.Key_S)
+    assert window.queue.shuffle is False
+
+    QTest.keyClick(window, Qt.Key.Key_R)
+    assert window.queue.repeat == "all"
+
+    QTest.keyClick(window, Qt.Key.Key_F)
+    assert store.is_favorite(files[1])
+    QTest.keyClick(window, Qt.Key.Key_F)
+    assert not store.is_favorite(files[1])
+
+    # Ctrl+→ / Ctrl+← trocam de faixa.
+    QTest.keyClick(window, Qt.Key.Key_Right, Qt.KeyboardModifier.ControlModifier)
+    assert window.current_track.title == "Gama"
+    QTest.keyClick(window, Qt.Key.Key_Left, Qt.KeyboardModifier.ControlModifier)
+    assert window.current_track.title == "Beta"
+
+    # Ctrl+F abre a biblioteca e foca a busca; digitar não dispara atalhos.
+    QTest.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+    assert window._stack.currentWidget() is window.library_page
+    assert window.focusWidget() is window.library_page.search_field
+    QTest.keyClicks(window.library_page.search_field, "b")
+    assert window.library_page.search_field.text() == "b"
+    assert window.is_playing()  # espaço não foi enviado; música segue tocando
+    QTest.keyClick(window.library_page.search_field, Qt.Key.Key_Escape)
+    window.library_page.clear_search()
+
+
+def test_lyrics_button_opens_now_playing(make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    window.bar.lyricsRequested.emit()
+    assert window._stack.currentWidget() is window.library_page  # sem faixa, fica na biblioteca
+    window.play_path(files[1])
+    window.bar.lyricsRequested.emit()
+    assert window._stack.currentWidget() is window.now_page
+    assert window.sidebar.current_nav() == "now_playing"
+    window.now_page.openLibraryRequested.emit()
+    assert window._stack.currentWidget() is window.library_page
+
+
+# ---------------------------------------------------------- arrastar e menu
+def test_drop_audio_and_lrc_and_folder(qapp, make_window, tmp_path, library):
+    folder, files = library
+    window, store, player = make_window()
+    # Arrastar uma pasta adiciona e varre.
+    window.handle_dropped_paths([str(folder)])
+    assert absolute_path(folder) in store.folders
+    run_scan(qapp, window)
+    assert len(window.tracks) == 3
+
+    # Arrastar um .lrc associa à música atual.
+    lrc = tmp_path / "extra.lrc"
+    lrc.write_text(SYNCED_LRC, encoding="utf-8")
+    window.play_path(files[0])
+    window.handle_dropped_paths([str(lrc)])
+    assert store.lrc_for(files[0]) == absolute_path(lrc)
+    assert window.current_lyrics() is not None
+
+    # Arrastar um áudio de fora toca na hora, sem entrar nas pastas da biblioteca.
+    outside = tmp_path / "fora"
+    outside.mkdir()
+    avulsa = write_mp3_with_tags(outside / "Artista X - Avulsa.mp3", title="Avulsa", artist="Artista X")
+    before_folders = list(store.folders)
+    window.handle_dropped_paths([str(avulsa)])
+    assert store.folders == before_folders
+    assert window.current_track is not None
+    assert window.current_track.title == "Avulsa"
+    assert window.is_playing()
+    assert window.queue.items == [absolute_path(avulsa)]
+    assert len(window.tracks) == 4
+    assert window.library_page.visible_count() == 4
+
+
+def test_track_context_menu_actions(make_window, tmp_path, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    alfa, beta, gama = files
+    tracks = {t.title: t for t in window.tracks}
+
+    # O menu muda conforme o estado da faixa.
+    menu, actions = window._build_track_menu(tracks["Beta"])
+    labels = [a.text() for a in menu.actions() if not a.isSeparator()]
+    assert labels == ["Tocar agora", "Favoritar", "Associar letra .lrc…", "Abrir pasta"]
+    assert "disconnect" not in actions
+
+    window._handle_track_context_choice(tracks["Beta"], "favorite")
+    assert store.is_favorite(beta)
+    menu, actions = window._build_track_menu(tracks["Beta"])
+    assert actions["favorite"].text() == "Remover das favoritas"
+    window._handle_track_context_choice(tracks["Beta"], "favorite")
+    assert not store.is_favorite(beta)
+    _, actions = window._build_track_menu(tracks["Beta"])
+    assert actions["favorite"].text() == "Favoritar"
+
+    # Tocar agora respeita o contexto visível (filtro ativo).
+    window._handle_track_context_choice(tracks["Gama"], "play")
+    assert window.current_track.title == "Gama"
+    assert window.is_playing()
+    assert window.queue.current_index == 2
+
+    # Desvincular letra de uma faixa que não é a atual.
+    lrc = tmp_path / "gama.lrc"
+    lrc.write_text(SYNCED_LRC, encoding="utf-8")
+    assert window.associate_lyrics(lrc, gama) is True
+    _, actions = window._build_track_menu(tracks["Gama"])
+    assert actions["disconnect"].text() == "Desvincular letra"
+    window.play_path(alfa)
+    window._handle_track_context_choice(tracks["Gama"], "disconnect")
+    assert store.lrc_for(gama) == ""
+    assert window.lrc_states[normalize_key(gama)] == "plain"  # volta a valer o sidecar simples
+    _, actions = window._build_track_menu(tracks["Gama"])
+    assert "disconnect" not in actions
+
+    # Abrir pasta não quebra quando a pasta existe (não abre nada de verdade no teste).
+    import loveyoursong.ui.main_window as main_window_module
+
+    class FakeDesktop:
+        opened: list[str] = []
+
+        @staticmethod
+        def openUrl(url) -> bool:
+            FakeDesktop.opened.append(url.toLocalFile())
+            return True
+
+    original = main_window_module.QDesktopServices
+    main_window_module.QDesktopServices = FakeDesktop
+    try:
+        window._handle_track_context_choice(tracks["Beta"], "open_folder")
+    finally:
+        main_window_module.QDesktopServices = original
+    assert len(FakeDesktop.opened) == 1
+    assert Path(FakeDesktop.opened[0]) == folder
+
+
+# ------------------------------------------------------------ persistência
+def test_close_saves_store(qapp, tmp_path, library):
+    folder, files = library
+    store = Store(tmp_path / "data" / "store.json")
+    store.add_folder(str(folder))
+    player = FakePlayer()
+    window = MainWindow(store, player=player, autostart=False)
+    window.show()
+    window.start_scan()
+    deadline = time.time() + 15
+    while window._scan_thread is not None and time.time() < deadline:
+        qapp.processEvents()
+        time.sleep(0.005)
+    qapp.processEvents()
+
+    lrc = tmp_path / "beta.lrc"
+    lrc.write_text(SYNCED_LRC, encoding="utf-8")
+    window.play_path(files[1])
+    window.associate_lyrics(lrc)
+    window.step_lyrics_offset(500)
+    window.bar.volumeChanged.emit(55)
+    window.cycle_repeat()  # all
+    window.toggle_shuffle()
+    window.toggle_favorite(files[1])
+    window._apply_position(33_000)
+
+    window.close()
+    assert player.shutdown_called is True
+    assert window._save_timer.isActive() is False
+
+    reloaded = Store(tmp_path / "data" / "store.json")
+    assert reloaded.folders == [absolute_path(folder)]
+    assert reloaded.volume == 55
+    assert reloaded.repeat == "all"
+    assert reloaded.shuffle is True
+    assert reloaded.last_track == absolute_path(files[1])
+    assert reloaded.lrc_for(files[1]) == absolute_path(lrc)
+    assert reloaded.lyrics_offset(files[1]) == 500
+    assert reloaded.is_favorite(files[1])
+    assert normalize_key(files[1]) in reloaded.scan_cache

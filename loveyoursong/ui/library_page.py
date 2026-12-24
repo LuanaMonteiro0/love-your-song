@@ -1,0 +1,956 @@
+"""Biblioteca: cabeçalho, busca, filtros e a lista de faixas desenhada sob medida."""
+
+from __future__ import annotations
+
+import math
+import os
+from pathlib import Path
+
+from PySide6.QtCore import (
+    QAbstractListModel,
+    QEasingCurve,
+    QModelIndex,
+    QPoint,
+    QPointF,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainter, QPen, QRadialGradient
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QButtonGroup,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QListView,
+    QPushButton,
+    QStackedWidget,
+    QStyle,
+    QStyledItemDelegate,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..core.library import Track
+from ..core.store import normalize_key
+from ..core.util import format_time, format_total_time, natural_key, normalize_text
+from . import icons, theme
+from .cover import CoverProvider, draw_track_cover
+from .widgets import ElidedLabel
+
+TrackRole = Qt.ItemDataRole.UserRole + 1
+ROW_HEIGHT = 66
+
+# Posições (relativas à esquerda da linha) compartilhadas entre o delegate e o cabeçalho.
+INDEX_CENTER_X = 30.0
+COVER_X = 48.0
+COVER_SIZE = 46.0
+TEXT_X = 108.0
+HEART_MARGIN = 24.0
+DURATION_RIGHT_MARGIN = 46.0
+DURATION_WIDTH = 42.0
+LYRIC_WIDTH = 62.0
+LYRIC_RIGHT_MARGIN = 100.0
+ALBUM_WIDTH = 150.0
+ALBUM_GAP = 18.0
+ALBUM_MIN_ROW_WIDTH = 720.0
+
+
+def row_columns(width: float) -> dict:
+    """Mesma geometria para o cabeçalho e para cada linha, conforme a largura."""
+    album_shown = width >= ALBUM_MIN_ROW_WIDTH
+    lyric_right = width - LYRIC_RIGHT_MARGIN
+    lyric_left = lyric_right - LYRIC_WIDTH
+    album_left = lyric_left - ALBUM_GAP - ALBUM_WIDTH
+    text_right = (album_left - 16.0) if album_shown else (lyric_left - 16.0)
+    return {
+        "album_shown": album_shown,
+        "album_left": album_left,
+        "album_width": ALBUM_WIDTH,
+        "text_x": TEXT_X,
+        "text_right": text_right,
+        "lyric_left": lyric_left,
+        "lyric_width": LYRIC_WIDTH,
+        "duration_right": width - DURATION_RIGHT_MARGIN,
+        "heart_x": width - HEART_MARGIN,
+    }
+
+
+def heart_rect_for_row(row_rect: QRect) -> QRectF:
+    return QRectF(row_rect.right() - HEART_MARGIN - 16, row_rect.center().y() - 16, 32, 32)
+
+
+class TrackListModel(QAbstractListModel):
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._tracks: list[Track] = []
+
+    def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
+        return 0 if parent.isValid() else len(self._tracks)
+
+    def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
+        if not index.isValid() or not (0 <= index.row() < len(self._tracks)):
+            return None
+        if role in (TrackRole, Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.UserRole):
+            return self._tracks[index.row()]
+        if role == Qt.ItemDataRole.ToolTipRole:
+            track = self._tracks[index.row()]
+            return f"{track.title}\n{track.artist or 'Artista desconhecido'}"
+        return None
+
+    def set_tracks(self, tracks: list[Track]) -> None:
+        self.beginResetModel()
+        self._tracks = list(tracks)
+        self.endResetModel()
+
+    def track(self, row: int) -> Track | None:
+        if 0 <= row < len(self._tracks):
+            return self._tracks[row]
+        return None
+
+    def tracks(self) -> list[Track]:
+        return list(self._tracks)
+
+
+class TrackDelegate(QStyledItemDelegate):
+    def __init__(self, provider: CoverProvider, parent=None) -> None:
+        super().__init__(parent)
+        self.provider = provider
+        self.favorites: set[str] = set()
+        self.lrc_states: dict[str, str] = {}
+        self.playing_key = ""
+        self.playing = False
+        self.phase = 0.0
+        self.hover_row = -1
+
+    def sizeHint(self, option, index) -> QSize:  # noqa: N802
+        return QSize(240, ROW_HEIGHT)
+
+    # -- pintura -----------------------------------------------------------
+    def paint(self, painter: QPainter, option, index: QModelIndex) -> None:  # noqa: N802
+        track: Track | None = index.data(TrackRole)
+        if track is None:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        row = option.rect
+        width = float(row.width())
+        height = float(row.height())
+        cols = row_columns(width)
+        key = normalize_key(track.path)
+        is_playing_row = bool(self.playing_key) and key == self.playing_key
+        is_hovered = index.row() == self.hover_row
+        is_favorite = key in self.favorites
+
+        card = QRectF(row.left() + 5, row.top() + 4, width - 10, height - 8)
+        if is_playing_row:
+            gradient = QLinearGradient(card.left(), 0, card.right(), 0)
+            gradient.setColorAt(0.0, QColor(255, 180, 84, 30))
+            gradient.setColorAt(0.55, QColor(255, 180, 84, 11))
+            gradient.setColorAt(1.0, QColor(255, 180, 84, 6))
+            painter.setPen(QPen(QColor(255, 180, 84, 56), 1.0))
+            painter.setBrush(gradient)
+            painter.drawRoundedRect(card, 14, 14)
+        elif is_hovered:
+            painter.setPen(QPen(QColor(255, 255, 255, 14), 1.0))
+            painter.setBrush(QColor(20, 33, 56, 235))
+            painter.drawRoundedRect(card, 14, 14)
+
+        center_y = float(row.center().y())
+        left = float(row.left())
+
+        # -- coluna do índice / equalizador ---------------------------------
+        index_cx = left + INDEX_CENTER_X
+        if is_playing_row:
+            self._paint_equalizer(painter, index_cx, center_y)
+        elif is_hovered:
+            pixmap = icons.pixmap("play", theme.ACCENT_HOVER, 14)
+            painter.drawPixmap(
+                QRectF(index_cx - 7, center_y - 7, 14, 14), pixmap, QRectF(pixmap.rect())
+            )
+        else:
+            number_font = theme.fonts().mono_font(11, 500)
+            painter.setFont(number_font)
+            painter.setPen(QColor(theme.FAINT))
+            painter.drawText(
+                QRectF(left + 10, center_y - 10, 40, 20),
+                int(Qt.AlignmentFlag.AlignCenter),
+                f"{index.row() + 1:02d}" if index.row() < 99 else str(index.row() + 1),
+            )
+
+        # -- capa ------------------------------------------------------------
+        cover_rect = QRectF(left + COVER_X, center_y - COVER_SIZE / 2, COVER_SIZE, COVER_SIZE)
+        draw_track_cover(painter, cover_rect, self.provider, track, radius=10.0)
+
+        # -- título e artista ------------------------------------------------
+        text_x = left + cols["text_x"]
+        text_width = max(20.0, cols["text_right"] - cols["text_x"])
+        title_font = theme.fonts().ui_font(13.5, 700 if is_playing_row else 600)
+        artist_font = theme.fonts().ui_font(11.5, 500)
+        title_metrics = QFontMetricsF(title_font)
+        artist_metrics = QFontMetricsF(artist_font)
+        block_height = title_metrics.height() + 1.0 + artist_metrics.height()
+        block_top = center_y - block_height / 2.0
+
+        title_color = QColor("#FFD089") if is_playing_row else QColor(theme.TEXT)
+        painter.setFont(title_font)
+        painter.setPen(title_color)
+        title_text = title_metrics.elidedText(track.title, Qt.TextElideMode.ElideRight, text_width)
+        painter.drawText(
+            QPointF(text_x, block_top + title_metrics.ascent()),
+            title_text,
+        )
+
+        artist_name = track.artist or "Artista desconhecido"
+        painter.setFont(artist_font)
+        painter.setPen(QColor("#D6B589") if is_playing_row else QColor(theme.MUTED))
+        artist_text = artist_metrics.elidedText(artist_name, Qt.TextElideMode.ElideRight, text_width)
+        artist_baseline = block_top + title_metrics.height() + 1.0 + artist_metrics.ascent()
+        painter.drawText(QPointF(text_x, artist_baseline), artist_text)
+
+        # -- álbum -----------------------------------------------------------
+        if cols["album_shown"]:
+            album_font = theme.fonts().ui_font(11.5, 500)
+            album_metrics = QFontMetricsF(album_font)
+            painter.setFont(album_font)
+            painter.setPen(QColor(theme.MUTED))
+            album_text = album_metrics.elidedText(
+                track.album or "—", Qt.TextElideMode.ElideRight, cols["album_width"]
+            )
+            painter.drawText(
+                QRectF(left + cols["album_left"], center_y - 10, cols["album_width"], 20),
+                int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                album_text,
+            )
+
+        # -- selo de letra ---------------------------------------------------
+        state = self.lrc_states.get(key)
+        if state:
+            pill = QRectF(left + cols["lyric_left"], center_y - 11, cols["lyric_width"], 22)
+            if state == "synced":
+                fill = QColor(90, 216, 181, 30)
+                border = QColor(90, 216, 181, 104)
+                text_color = QColor(theme.MINT_SOFT)
+                label = "LRC"
+            else:
+                fill = QColor(255, 255, 255, 15)
+                border = QColor(255, 255, 255, 38)
+                text_color = QColor(theme.MUTED)
+                label = "LETRA"
+            painter.setPen(QPen(border, 1.0))
+            painter.setBrush(fill)
+            painter.drawRoundedRect(pill, 11, 11)
+            pill_font = theme.fonts().ui_font(9.5, 700)
+            pill_font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0.7)
+            painter.setFont(pill_font)
+            painter.setPen(text_color)
+            painter.drawText(pill, int(Qt.AlignmentFlag.AlignCenter), label)
+
+        # -- duração ---------------------------------------------------------
+        duration_font = theme.fonts().mono_font(11.5, 500)
+        painter.setFont(duration_font)
+        painter.setPen(QColor(theme.MUTED if not is_playing_row else theme.TEXT_SOFT))
+        duration_text = format_time(track.duration_ms) if track.duration_ms else "—"
+        painter.drawText(
+            QRectF(left + cols["duration_right"] - DURATION_WIDTH, center_y - 10, DURATION_WIDTH, 20),
+            int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter),
+            duration_text,
+        )
+
+        # -- coração ---------------------------------------------------------
+        heart_center = QPointF(left + cols["heart_x"], center_y)
+        if is_favorite or is_hovered:
+            heart_icon = icons.pixmap(
+                "heart-filled" if is_favorite else "heart",
+                "#FF9A8B" if is_favorite else theme.MUTED,
+                17,
+            )
+            painter.setOpacity(1.0 if is_favorite else 0.75)
+            painter.drawPixmap(
+                QRectF(heart_center.x() - 8.5, heart_center.y() - 8.5, 17, 17),
+                heart_icon,
+                QRectF(heart_icon.rect()),
+            )
+        painter.restore()
+
+    def _paint_equalizer(self, painter: QPainter, center_x: float, center_y: float) -> None:
+        bar_width = 3.0
+        gap = 2.6
+        count = 4
+        total = count * bar_width + (count - 1) * gap
+        start_x = center_x - total / 2.0
+        if self.playing:
+            heights = [
+                5.0 + 10.0 * abs(math.sin(self.phase * 3.4 + index * 0.95)) for index in range(count)
+            ]
+        else:
+            heights = [9.0, 16.0, 7.0, 12.0]
+        painter.setPen(Qt.PenStyle.NoPen)
+        for index, bar_height in enumerate(heights):
+            gradient = QLinearGradient(0, center_y - bar_height / 2, 0, center_y + bar_height / 2)
+            gradient.setColorAt(0.0, QColor(theme.ACCENT_HOVER))
+            gradient.setColorAt(1.0, QColor(theme.ACCENT_DEEP))
+            painter.setBrush(gradient)
+            painter.drawRoundedRect(
+                QRectF(start_x + index * (bar_width + gap), center_y - bar_height / 2, bar_width, bar_height),
+                bar_width / 2,
+                bar_width / 2,
+            )
+
+
+class TrackListView(QListView):
+    playRequested = Signal(int)
+    favoriteRequested = Signal(int)
+    contextRequested = Signal(int, QPoint)
+
+    def __init__(self, delegate: TrackDelegate, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._delegate = delegate
+        self.setItemDelegate(delegate)
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.setUniformItemSizes(True)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setFrameShape(QListView.Shape.NoFrame)
+        self.setStyleSheet(
+            "QListView { background: transparent; border: none; outline: none; }"
+            "QListView::item { border: none; }"
+        )
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.DefaultContextMenu)
+
+    def refresh(self) -> None:
+        self.viewport().update()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        row = self.indexAt(event.position().toPoint()).row()
+        if row != self._delegate.hover_row:
+            self._delegate.hover_row = row
+            self.viewport().update()
+        self.setCursor(Qt.CursorShape.PointingHandCursor if row >= 0 else Qt.CursorShape.ArrowCursor)
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        if self._delegate.hover_row != -1:
+            self._delegate.hover_row = -1
+            self.viewport().update()
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            position = event.position().toPoint()
+            index = self.indexAt(position)
+            if index.isValid():
+                rect = self.visualRect(index)
+                if heart_rect_for_row(rect).contains(QPointF(position)):
+                    self.favoriteRequested.emit(index.row())
+                else:
+                    self.playRequested.emit(index.row())
+                event.accept()
+                return
+        super().mouseReleaseEvent(event)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        index = self.indexAt(event.pos())
+        if index.isValid():
+            self.contextRequested.emit(index.row(), event.globalPos())
+            event.accept()
+            return
+        super().contextMenuEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        model = self.model()
+        if model is not None and model.rowCount() == 0:
+            painter = QPainter(self.viewport())
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            width, height = self.viewport().width(), self.viewport().height()
+            center_x, center_y = width / 2.0, max(150.0, height * 0.36)
+            painter.setPen(QPen(QColor(theme.BORDER_STRONG), 1.2))
+            painter.setBrush(QColor(17, 27, 45, 220))
+            painter.drawEllipse(QPointF(center_x, center_y - 8), 34, 34)
+            icon_pixmap = icons.pixmap("search", theme.MUTED, 26)
+            painter.drawPixmap(
+                QRectF(center_x - 13, center_y - 21, 26, 26), icon_pixmap, QRectF(icon_pixmap.rect())
+            )
+            title_font = theme.fonts().display_font(17, 700)
+            painter.setFont(title_font)
+            painter.setPen(QColor(theme.TEXT))
+            painter.drawText(
+                QRectF(20, center_y + 36, width - 40, 28),
+                int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter),
+                "Nada por aqui",
+            )
+            hint_font = theme.fonts().ui_font(12.5, 400)
+            painter.setFont(hint_font)
+            painter.setPen(QColor(theme.MUTED))
+            painter.drawText(
+                QRectF(20, center_y + 66, width - 40, 44),
+                int(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap),
+                "Tente outra busca ou troque o filtro.\nA música que você procura pode estar em outra pasta.",
+            )
+            painter.end()
+
+
+class ColumnHeader(QWidget):
+    """Cabeçalho discreto alinhado às colunas da lista."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(30)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        width = float(self.width())
+        cols = row_columns(width)
+        font: QFont = theme.fonts().ui_font(9.5, 700)
+        font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.3)
+        painter.setFont(font)
+        painter.setPen(QColor(theme.FAINT))
+        baseline = self.height() / 2.0 + 3.5
+        painter.drawText(QPointF(cols["text_x"], baseline), "TÍTULO / ARTISTA")
+        if cols["album_shown"]:
+            painter.drawText(QPointF(cols["album_left"], baseline), "ÁLBUM")
+        painter.drawText(
+            QRectF(cols["lyric_left"], 0, cols["lyric_width"], self.height()),
+            int(Qt.AlignmentFlag.AlignCenter),
+            "LETRA",
+        )
+        clock = icons.pixmap("clock", theme.FAINT, 12)
+        painter.drawPixmap(
+            QRectF(cols["duration_right"] - DURATION_WIDTH / 2 - 6, self.height() / 2 - 6, 12, 12),
+            clock,
+            QRectF(clock.rect()),
+        )
+        heart = icons.pixmap("heart", theme.FAINT, 12)
+        painter.drawPixmap(
+            QRectF(cols["heart_x"] - 6, self.height() / 2 - 6, 12, 12), heart, QRectF(heart.rect())
+        )
+        painter.end()
+
+
+class LibraryArt(QWidget):
+    """Ilustração da biblioteca vazia: capas em leque com um disco de vinil."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(210, 164)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        center = QPointF(105, 84)
+
+        glow = QRadialGradient(center, 96)
+        glow.setColorAt(0.0, QColor(255, 180, 84, 46))
+        glow.setColorAt(0.6, QColor(255, 180, 84, 12))
+        glow.setColorAt(1.0, QColor(255, 180, 84, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(glow)
+        painter.drawEllipse(center, 96, 96)
+
+        # Disco de vinil saindo por trás das capas.
+        disc_center = QPointF(146, 70)
+        painter.setBrush(QColor("#0E182A"))
+        painter.setPen(QPen(QColor("#2A3D5E"), 1.2))
+        painter.drawEllipse(disc_center, 48, 48)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for radius in (41, 34, 27):
+            painter.setPen(QPen(QColor(255, 255, 255, 14), 1.0))
+            painter.drawEllipse(disc_center, radius, radius)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#FFB454"))
+        painter.drawEllipse(disc_center, 15, 15)
+        painter.setBrush(QColor("#1B1305"))
+        painter.drawEllipse(disc_center, 4.5, 4.5)
+
+        # Carta de trás (verde-menta).
+        painter.save()
+        painter.translate(84, 90)
+        painter.rotate(9)
+        back = QRectF(-46, -56, 92, 112)
+        gradient_back = QLinearGradient(back.topLeft(), back.bottomRight())
+        gradient_back.setColorAt(0.0, QColor("#2E9E8B"))
+        gradient_back.setColorAt(1.0, QColor("#17424F"))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 70))
+        painter.drawRoundedRect(back.translated(3, 5), 14, 14)
+        painter.setBrush(gradient_back)
+        painter.drawRoundedRect(back, 14, 14)
+        painter.restore()
+
+        # Carta da frente (dourada) com nota musical.
+        painter.save()
+        painter.translate(96, 86)
+        painter.rotate(-7)
+        front = QRectF(-46, -56, 92, 112)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 80))
+        painter.drawRoundedRect(front.translated(4, 6), 15, 15)
+        gradient_front = QLinearGradient(front.topLeft(), front.bottomRight())
+        gradient_front.setColorAt(0.0, QColor("#FFC96E"))
+        gradient_front.setColorAt(0.55, QColor("#FFAD4A"))
+        gradient_front.setColorAt(1.0, QColor("#FF7A5C"))
+        painter.setBrush(gradient_front)
+        painter.drawRoundedRect(front, 15, 15)
+        gloss = QLinearGradient(0, front.top(), 0, front.top() + 46)
+        gloss.setColorAt(0.0, QColor(255, 255, 255, 70))
+        gloss.setColorAt(1.0, QColor(255, 255, 255, 0))
+        painter.setBrush(gloss)
+        painter.drawRoundedRect(QRectF(-46, -56, 92, 46), 15, 15)
+
+        note = icons.pixmap("music", "#1B1305", 36)
+        painter.drawPixmap(QRectF(-18, -34, 36, 36), note, QRectF(note.rect()))
+        painter.setBrush(QColor(27, 19, 5, 190))
+        painter.drawRoundedRect(QRectF(-24, 24, 48, 5), 2.5, 2.5)
+        painter.setBrush(QColor(27, 19, 5, 110))
+        painter.drawRoundedRect(QRectF(-18, 34, 36, 4), 2, 2)
+        painter.restore()
+
+        # Brilho e estrelinhas.
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#FFE0A8"))
+        for x, y, radius in ((38, 38, 2.4), (166, 132, 2.0), (52, 128, 1.7)):
+            painter.drawEllipse(QPointF(x, y), radius, radius)
+        painter.setBrush(QColor(255, 255, 255, 90))
+        painter.drawEllipse(QPointF(44, 48), 1.3, 1.3)
+        painter.end()
+
+
+class LibraryEmptyState(QWidget):
+    addFolderRequested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(30, 30, 30, 30)
+        layout.setSpacing(8)
+        layout.addStretch(2)
+        self._art = LibraryArt(self)
+        layout.addWidget(self._art, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addSpacing(8)
+        self._title = QLabel("Sua biblioteca está vazia", self)
+        self._title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._title.setFont(theme.fonts().display_font(25, 700))
+        self._title.setStyleSheet(f"color: {theme.TEXT};")
+        layout.addWidget(self._title)
+        self._subtitle = QLabel(
+            "Adicione a pasta onde estão suas músicas. O Love Your Song lê MP3, FLAC, WAV, M4A,\n"
+            "OGG e mais — e encontra sozinho os arquivos .lrc com o mesmo nome do áudio.",
+            self,
+        )
+        self._subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._subtitle.setFont(theme.fonts().ui_font(12.5, 400))
+        self._subtitle.setStyleSheet(f"color: {theme.MUTED};")
+        layout.addWidget(self._subtitle)
+        layout.addSpacing(16)
+        self._button = QPushButton("  Adicionar pasta de músicas", self)
+        self._button.setProperty("variant", "primary")
+        self._button.setIcon(icons.icon("folder-plus", theme.ACCENT_INK, 16))
+        self._button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._button.setFixedHeight(42)
+        self._button.clicked.connect(self.addFolderRequested.emit)
+        layout.addWidget(self._button, 0, Qt.AlignmentFlag.AlignHCenter)
+        layout.addSpacing(6)
+        self._hint = QLabel("Dica: você também pode arrastar uma pasta para dentro da janela.", self)
+        self._hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._hint.setFont(theme.fonts().ui_font(11.5, 400))
+        self._hint.setStyleSheet(f"color: {theme.FAINT};")
+        layout.addWidget(self._hint)
+        layout.addStretch(3)
+
+    def set_loading(self, loading: bool) -> None:
+        if loading:
+            self._title.setText("Analisando sua biblioteca…")
+            self._subtitle.setText("Lendo etiquetas, capas e durações. Já já tudo aparece aqui.")
+            self._button.setVisible(False)
+            self._hint.setVisible(False)
+        else:
+            self._title.setText("Sua biblioteca está vazia")
+            self._subtitle.setText(
+                "Adicione a pasta onde estão suas músicas. O Love Your Song lê MP3, FLAC, WAV, M4A,\n"
+                "OGG e mais — e encontra sozinho os arquivos .lrc com o mesmo nome do áudio."
+            )
+            self._button.setVisible(True)
+            self._hint.setVisible(True)
+
+
+class LibraryPage(QWidget):
+    playRequested = Signal(str)
+    favoriteRequested = Signal(str)
+    contextMenuRequested = Signal(str, QPoint)
+    addFolderRequested = Signal()
+    filterChanged = Signal(str)
+    folderCleared = Signal()
+
+    def __init__(self, provider: CoverProvider, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._provider = provider
+        self._all_tracks: list[Track] = []
+        self._visible: list[Track] = []
+        self._favorites: set[str] = set()
+        self._lrc_states: dict[str, str] = {}
+        self._mode = "all"
+        self._folder: str | None = None
+        self._search_text = ""
+        self._active_key = ""
+        self._loading = False
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        self._stack = QStackedWidget(self)
+        self._stack.setObjectName("libraryStack")
+        self._stack.setStyleSheet("QStackedWidget#libraryStack { background: transparent; border: none; }")
+        root.addWidget(self._stack)
+
+        self._empty = LibraryEmptyState(self)
+        self._empty.addFolderRequested.connect(self.addFolderRequested.emit)
+        self._stack.addWidget(self._empty)
+
+        content = QWidget(self)
+        content.setObjectName("libraryContent")
+        content.setStyleSheet("QWidget#libraryContent { background: transparent; }")
+        self._content = content
+        self._stack.addWidget(content)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(36, 26, 28, 0)
+        layout.setSpacing(0)
+
+        # -- topo: título + busca + adicionar pasta --------------------------
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(12)
+        title_col = QVBoxLayout()
+        title_col.setContentsMargins(0, 0, 0, 0)
+        title_col.setSpacing(2)
+        self._title = QLabel("Biblioteca", content)
+        self._title.setFont(theme.fonts().display_font(28, 700))
+        self._title.setStyleSheet(f"color: {theme.TEXT};")
+        self._subtitle = QLabel("", content)
+        self._subtitle.setFont(theme.fonts().ui_font(12.5, 500))
+        self._subtitle.setStyleSheet(f"color: {theme.MUTED};")
+        title_col.addWidget(self._title)
+        title_col.addWidget(self._subtitle)
+        top.addLayout(title_col, 1)
+
+        self._search = QLineEdit(content)
+        self._search.setObjectName("searchField")
+        self._search.setPlaceholderText("Buscar música, artista, álbum…")
+        self._search.setClearButtonEnabled(True)
+        self._search.setFixedWidth(290)
+        self._search.setFixedHeight(40)
+        # Só recebe foco com clique ou Ctrl+F; nunca rouba o Espaço (tocar/pausar) ao abrir.
+        self._search.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._search.addAction(icons.icon("search", theme.MUTED, 16), QLineEdit.ActionPosition.LeadingPosition)
+        self._search.textChanged.connect(self._on_search_changed)
+        top.addWidget(self._search, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self._add_button = QPushButton("  Adicionar pasta", content)
+        self._add_button.setProperty("variant", "primary")
+        self._add_button.setIcon(icons.icon("folder-plus", theme.ACCENT_INK, 15))
+        self._add_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._add_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._add_button.setFixedHeight(40)
+        self._add_button.setToolTip("Escolher uma pasta com músicas (Ctrl+O)")
+        self._add_button.clicked.connect(self.addFolderRequested.emit)
+        top.addWidget(self._add_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(top)
+        layout.addSpacing(18)
+
+        # -- filtros ---------------------------------------------------------
+        chips = QHBoxLayout()
+        chips.setContentsMargins(0, 0, 0, 0)
+        chips.setSpacing(8)
+        self._chip_group = QButtonGroup(self)
+        self._chip_group.setExclusive(True)
+        self._chips: dict[str, QPushButton] = {}
+        for mode, label in (("all", "Tudo"), ("favorites", "Favoritas"), ("with", "Com letra"), ("without", "Sem letra")):
+            chip = QPushButton(label, content)
+            chip.setProperty("variant", "chip")
+            chip.setCheckable(True)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            chip.setFixedHeight(32)
+            chip.clicked.connect(lambda checked=False, m=mode: self.set_filter_mode(m))
+            self._chip_group.addButton(chip)
+            self._chips[mode] = chip
+            chips.addWidget(chip)
+        self._chips["all"].setChecked(True)
+
+        self._folder_chip = QPushButton("Pasta", content)
+        self._folder_chip.setProperty("variant", "chipMint")
+        self._folder_chip.setCheckable(True)
+        self._folder_chip.setChecked(True)
+        self._folder_chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._folder_chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._folder_chip.setFixedHeight(32)
+        self._folder_chip.setIcon(icons.icon("folder", theme.MINT_SOFT, 13))
+        self._folder_chip.setVisible(False)
+        self._folder_chip.setToolTip("Filtro por pasta — clique para mostrar todas")
+        self._folder_chip.clicked.connect(self._clear_folder_filter)
+        chips.addWidget(self._folder_chip)
+        chips.addSpacing(4)
+        self._filter_hint = QLabel("", content)
+        self._filter_hint.setFont(theme.fonts().ui_font(11, 500))
+        self._filter_hint.setStyleSheet(f"color: {theme.FAINT};")
+        chips.addWidget(self._filter_hint)
+        chips.addStretch(1)
+        layout.addLayout(chips)
+        layout.addSpacing(12)
+
+        # -- cabeçalho das colunas + lista ----------------------------------
+        self._header = ColumnHeader(content)
+        layout.addWidget(self._header)
+        layout.addSpacing(2)
+        self._model = TrackListModel(self)
+        self._delegate = TrackDelegate(provider, self)
+        self._list = TrackListView(self._delegate, content)
+        self._list.setModel(self._model)
+        self._list.playRequested.connect(self._on_play_requested)
+        self._list.favoriteRequested.connect(self._on_favorite_requested)
+        self._list.contextRequested.connect(self._on_context_requested)
+        self._list.verticalScrollBar().rangeChanged.connect(self._sync_header_width)
+        layout.addWidget(self._list, 1)
+
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(55)
+        self._anim_timer.timeout.connect(self._tick)
+
+        self._sync_header_width()
+
+    # -- fundo -------------------------------------------------------------
+    def paintEvent(self, event) -> None:  # noqa: N802
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        width, height = float(self.width()), float(self.height())
+        base = QLinearGradient(0, 0, width, height)
+        base.setColorAt(0.0, QColor("#0C1526"))
+        base.setColorAt(0.5, QColor("#0A111E"))
+        base.setColorAt(1.0, QColor("#070C15"))
+        painter.fillRect(QRectF(0, 0, width, height), base)
+        glow = QRadialGradient(QPointF(width * 0.88, height * 0.02), width * 0.52)
+        glow.setColorAt(0.0, QColor(255, 170, 80, 20))
+        glow.setColorAt(1.0, QColor(255, 170, 80, 0))
+        painter.fillRect(QRectF(0, 0, width, height), glow)
+        painter.end()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._sync_header_width()
+
+    def _sync_header_width(self, *args) -> None:  # noqa: N802
+        width = self._list.viewport().width()
+        self._header.setFixedWidth(max(100, width))
+
+    # -- API ---------------------------------------------------------------
+    def set_tracks(self, tracks: list[Track]) -> None:
+        self._all_tracks = list(tracks)
+        self._apply_filters()
+
+    def set_favorite_keys(self, keys: set[str]) -> None:
+        self._favorites = set(keys)
+        self._delegate.favorites = set(keys)
+        self._apply_filters(keep_scroll=True)
+
+    def set_lrc_states(self, states: dict[str, str]) -> None:
+        self._lrc_states = dict(states)
+        self._delegate.lrc_states = dict(states)
+        self._apply_filters(keep_scroll=True)
+
+    def set_active_track(self, path: str | None, playing: bool = False) -> None:
+        self._active_key = normalize_key(path) if path else ""
+        self._delegate.playing_key = self._active_key
+        self._delegate.playing = bool(playing and self._active_key)
+        if self._delegate.playing:
+            if not self._anim_timer.isActive():
+                self._anim_timer.start()
+        else:
+            self._anim_timer.stop()
+        self._list.refresh()
+
+    def set_filter_mode(self, mode: str) -> None:
+        if mode not in self._chips:
+            return
+        self._mode = mode
+        for key, chip in self._chips.items():
+            chip.setChecked(key == mode)
+        self._apply_filters()
+        self.filterChanged.emit(mode)
+
+    def set_folder_filter(self, folder: str | None) -> None:
+        self._folder = folder or None
+        if self._folder:
+            self._folder_chip.setText(f"  {Path(self._folder).name}")
+            self._folder_chip.setVisible(True)
+            self._folder_chip.setToolTip(f"{self._folder}\nClique para mostrar todas as músicas")
+        else:
+            self._folder_chip.setVisible(False)
+        self._apply_filters()
+
+    def current_folder_filter(self) -> str | None:
+        return self._folder
+
+    def clear_search(self) -> None:
+        self._search.clear()
+
+    def focus_search(self) -> None:
+        self._search.setFocus()
+        self._search.selectAll()
+
+    def set_loading(self, loading: bool) -> None:
+        self._loading = bool(loading)
+        self._empty.set_loading(self._loading)
+        if self._loading and not self._all_tracks:
+            self._stack.setCurrentWidget(self._empty)
+            self._subtitle.setText("Analisando suas músicas…")
+        self._update_header()
+
+    def visible_tracks(self) -> list[Track]:
+        return list(self._visible)
+
+    def scroll_to_top(self) -> None:
+        self._list.scrollToTop()
+
+    # -- filtros -----------------------------------------------------------
+    def _on_search_changed(self, text: str) -> None:
+        self._search_text = text
+        self._apply_filters()
+
+    def _clear_folder_filter(self) -> None:
+        self._folder = None
+        self._folder_chip.setVisible(False)
+        self._apply_filters()
+        self.folderCleared.emit()
+
+    def _track_matches(self, track: Track) -> bool:
+        key = normalize_key(track.path)
+        if self._folder and not _is_under(track.path, self._folder):
+            return False
+        if self._mode == "favorites" and key not in self._favorites:
+            return False
+        if self._mode == "with" and key not in self._lrc_states:
+            return False
+        if self._mode == "without" and key in self._lrc_states:
+            return False
+        query = normalize_text(self._search_text)
+        if query:
+            blob = track.search_blob()
+            for token in query.split():
+                if token not in blob:
+                    return False
+        return True
+
+    def _apply_filters(self, *, keep_scroll: bool = False) -> None:
+        scroll_value = self._list.verticalScrollBar().value() if keep_scroll else 0
+        visible = [track for track in self._all_tracks if self._track_matches(track)]
+        self._visible = visible
+        self._model.set_tracks(visible)
+        self._delegate.hover_row = -1
+        if self._all_tracks:
+            self._stack.setCurrentWidget(self._content)
+        else:
+            self._stack.setCurrentWidget(self._empty)
+        self._update_header()
+        if keep_scroll:
+            self._list.verticalScrollBar().setValue(scroll_value)
+        else:
+            self._list.scrollToTop()
+        self._sync_header_width()
+
+    def _update_header(self) -> None:
+        total = len(self._all_tracks)
+        visible = len(self._visible)
+        with_lyrics = sum(1 for t in self._all_tracks if normalize_key(t.path) in self._lrc_states)
+        favorites = sum(1 for t in self._all_tracks if normalize_key(t.path) in self._favorites)
+        total_ms = sum(t.duration_ms for t in self._all_tracks)
+        titles = {
+            "all": "Biblioteca",
+            "favorites": "Favoritas",
+            "with": "Com letra",
+            "without": "Sem letra",
+        }
+        self._title.setText(titles.get(self._mode, "Biblioteca"))
+        if total == 0:
+            self._subtitle.setText("Analisando suas músicas…" if self._loading else "Nenhuma música adicionada ainda")
+            return
+        if visible != total:
+            parts = [f"{visible} de {total} músicas"]
+        else:
+            parts = [f"{total} músicas"]
+            if total_ms:
+                parts.append(format_total_time(total_ms))
+        parts.append(f"{with_lyrics} com letra")
+        self._subtitle.setText("  ·  ".join(parts))
+
+        # Contagens discretas nos chips.
+        self._chips["all"].setText(f"Tudo  {total}")
+        self._chips["favorites"].setText(f"Favoritas  {favorites}" if favorites else "Favoritas")
+        self._chips["with"].setText(f"Com letra  {with_lyrics}" if with_lyrics else "Com letra")
+        self._chips["without"].setText(f"Sem letra  {total - with_lyrics}" if with_lyrics else "Sem letra")
+        if self._mode == "favorites" and favorites == 0:
+            self._filter_hint.setText("Toque no coração de uma música para guardá-la aqui.")
+        else:
+            self._filter_hint.setText("")
+
+    # -- eventos da lista --------------------------------------------------
+    def _on_play_requested(self, row: int) -> None:
+        track = self._model.track(row)
+        if track is not None:
+            self.playRequested.emit(track.path)
+
+    def _on_favorite_requested(self, row: int) -> None:
+        track = self._model.track(row)
+        if track is not None:
+            self.favoriteRequested.emit(track.path)
+
+    def _on_context_requested(self, row: int, global_pos: QPoint) -> None:
+        track = self._model.track(row)
+        if track is not None:
+            self.contextMenuRequested.emit(track.path, global_pos)
+
+    def _tick(self) -> None:
+        self._delegate.phase += 0.055
+        if self._delegate.playing:
+            self._list.refresh()
+
+    # -- atalhos para os testes / janela -----------------------------------
+    @property
+    def search_field(self) -> QLineEdit:
+        return self._search
+
+    @property
+    def track_list(self) -> TrackListView:
+        return self._list
+
+    @property
+    def delegate(self) -> TrackDelegate:
+        return self._delegate
+
+    def visible_count(self) -> int:
+        return len(self._visible)
+
+
+def _is_under(path: str, folder: str) -> bool:
+    try:
+        candidate = os.path.normcase(os.path.abspath(path))
+        root = os.path.normcase(os.path.abspath(folder))
+        return os.path.commonpath([candidate, root]) == root
+    except ValueError:
+        return False
