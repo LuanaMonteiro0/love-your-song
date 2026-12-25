@@ -278,6 +278,9 @@ class NowPlayingPage(QWidget):
     offsetStepRequested = Signal(int)
     lineActivated = Signal(int)
     openLibraryRequested = Signal()
+    openLocationRequested = Signal()
+    copyLocationRequested = Signal()
+    locationMenuRequested = Signal(QPoint)
 
     def __init__(self, provider: CoverProvider, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -372,9 +375,45 @@ class NowPlayingPage(QWidget):
         track_actions.addWidget(self._playlist_button)
         track_actions.addStretch(1)
         left_layout.addLayout(track_actions)
+        left_layout.addSpacing(10)
+
+        location_actions = QHBoxLayout()
+        location_actions.setContentsMargins(0, 0, 0, 0)
+        location_actions.setSpacing(8)
+        self._open_location_button = QPushButton("  Abrir local do arquivo", left)
+        self._open_location_button.setProperty("variant", "location")
+        self._open_location_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._open_location_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._open_location_button.setFixedHeight(34)
+        self._open_location_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._open_location_button.setIcon(icons.icon("folder", theme.TEXT_SOFT, 13))
+        self._open_location_button.clicked.connect(self.openLocationRequested.emit)
+        location_actions.addWidget(self._open_location_button)
+        self._copy_location_button = QPushButton("  Copiar local do arquivo", left)
+        self._copy_location_button.setProperty("variant", "location")
+        self._copy_location_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._copy_location_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._copy_location_button.setFixedHeight(34)
+        self._copy_location_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._copy_location_button.setIcon(icons.icon("copy", theme.TEXT_SOFT, 13))
+        self._copy_location_button.clicked.connect(self.copyLocationRequested.emit)
+        location_actions.addWidget(self._copy_location_button)
+        left_layout.addLayout(location_actions)
         left_layout.addStretch(1)
 
         layout.addWidget(left, 0, Qt.AlignmentFlag.AlignTop)
+
+        for widget in (
+            self,
+            self._content,
+            left,
+            self._cover,
+            self._title_label,
+            self._artist_label,
+            self._album_label,
+            self._format_pill,
+        ):
+            self._bind_location_context(widget)
 
         # -- coluna direita: painel de letras ------------------------------
         self._lyrics_card = QFrame(content)
@@ -443,6 +482,16 @@ class NowPlayingPage(QWidget):
         pos = self._playlist_button.mapToGlobal(QPoint(0, self._playlist_button.height() + 4))
         self.addToPlaylistRequested.emit(pos)
 
+    def _bind_location_context(self, widget: QWidget) -> None:
+        widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        widget.customContextMenuRequested.connect(
+            lambda pos, source=widget: self._request_location_menu(source.mapToGlobal(pos))
+        )
+
+    def _request_location_menu(self, global_pos: QPoint) -> None:
+        if self._track is not None:
+            self.locationMenuRequested.emit(global_pos)
+
     # -- API ---------------------------------------------------------------
     @property
     def lyrics_view(self) -> LyricsView:
@@ -466,6 +515,12 @@ class NowPlayingPage(QWidget):
         self._album_label.setText(album_text)
         self._format_pill.setText(track.format_label)
         self._format_pill.setVisible(bool(track.format_label))
+        self._open_location_button.setToolTip(
+            f"Abrir o local do arquivo e selecioná-lo no Explorador:\n{track.path}"
+        )
+        self._copy_location_button.setToolTip(
+            f"Copiar o caminho completo do arquivo:\n{track.path}"
+        )
         self._fav_button.blockSignals(True)
         self._fav_button.setChecked(False)
         self._fav_button.setText("  Favoritar")

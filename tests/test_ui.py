@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLineEdit
 
+from loveyoursong.core.library import Track
 from loveyoursong.core.store import Store, absolute_path, normalize_key
 from loveyoursong.ui.main_window import MainWindow
 
@@ -824,6 +827,80 @@ def test_click_cover_or_title_opens_now_playing(make_window, library):
     assert window.sidebar.current_nav() == "now_playing"
 
 
+def test_now_playing_location_actions(make_window, library, tmp_path, monkeypatch):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+    beta = files[1]
+    window.play_path(beta)
+    window.show_now_playing()
+    page = window.now_page
+    _app().processEvents()
+
+    # Os dois botões ficam visíveis na tela "Tocando agora" com o caminho no tooltip.
+    assert page._open_location_button.text().strip() == "Abrir local do arquivo"
+    assert page._copy_location_button.text().strip() == "Copiar local do arquivo"
+    assert absolute_path(beta) in page._open_location_button.toolTip()
+    assert absolute_path(beta) in page._copy_location_button.toolTip()
+
+    # Copiar local copia o caminho completo e confirma no toast.
+    page._copy_location_button.click()
+    _app().processEvents()
+    assert QGuiApplication.clipboard().text() == absolute_path(beta)
+    assert "copiado" in window._toast._text
+
+    # Abrir local seleciona o arquivo (ou abre a pasta fora do Windows).
+    import loveyoursong.ui.main_window as main_window_module
+
+    if os.name == "nt":
+        opened_commands: list[str] = []
+
+        class FakePopen:
+            def __init__(self, args, *a, **kwargs):
+                opened_commands.append(args)
+
+        monkeypatch.setattr(main_window_module.subprocess, "Popen", FakePopen)
+        page._open_location_button.click()
+        _app().processEvents()
+        assert len(opened_commands) == 1
+        assert f'/select,"{absolute_path(beta)}"' in opened_commands[0]
+    else:
+        opened_folders: list[str] = []
+
+        class FakeDesktop:
+            @staticmethod
+            def openUrl(url) -> bool:
+                opened_folders.append(url.toLocalFile())
+                return True
+
+        monkeypatch.setattr(main_window_module, "QDesktopServices", FakeDesktop)
+        page._open_location_button.click()
+        _app().processEvents()
+        assert [Path(p) for p in opened_folders] == [folder]
+
+    # O menu de botão direito da tela tem as duas ações com os mesmos nomes.
+    menu, actions = window._build_location_menu()
+    assert [a.text() for a in menu.actions() if not a.isSeparator()] == [
+        "Abrir local do arquivo",
+        "Copiar local do arquivo",
+    ]
+    assert actions["open_location"].text() == "Abrir local do arquivo"
+    assert actions["copy_location"].text() == "Copiar local do arquivo"
+
+    # Botão direito na capa/título pede o menu de localização.
+    menu_positions: list = []
+    page.locationMenuRequested.disconnect(window._show_now_location_menu)
+    page.locationMenuRequested.connect(menu_positions.append)
+    page._cover.customContextMenuRequested.emit(page._cover.rect().center())
+    page._title_label.customContextMenuRequested.emit(page._title_label.rect().center())
+    assert len(menu_positions) == 2
+
+    # Arquivo que sumiu do disco não abre o Explorador e avisa.
+    missing = Track(path=str(tmp_path / "sumiu.mp3"), title="Sumiu")
+    assert window.open_file_location(missing) is False
+    assert "não encontrado" in window._toast._text
+
+
 def test_lyrics_button_opens_now_playing(make_window, library):
     folder, files = library
     window, store, player = make_window(folder)
@@ -871,7 +948,7 @@ def test_drop_audio_and_lrc_and_folder(qapp, make_window, tmp_path, library):
     assert window.library_page.visible_count() == 4
 
 
-def test_track_context_menu_actions(make_window, tmp_path, library):
+def test_track_context_menu_actions(make_window, tmp_path, library, monkeypatch):
     folder, files = library
     window, store, player = make_window(folder)
     run_scan(_app(), window)
@@ -886,7 +963,8 @@ def test_track_context_menu_actions(make_window, tmp_path, library):
         "Favoritar",
         "Adicionar à playlist",
         "Associar letra .lrc…",
-        "Abrir pasta",
+        "Abrir local do arquivo",
+        "Copiar local do arquivo",
     ]
     assert "disconnect" not in actions
     assert actions["new_playlist"].text() == "Nova playlist…"
@@ -919,25 +997,38 @@ def test_track_context_menu_actions(make_window, tmp_path, library):
     _, actions = window._build_track_menu(tracks["Gama"])
     assert "disconnect" not in actions
 
-    # Abrir pasta não quebra quando a pasta existe (não abre nada de verdade no teste).
+    # Abrir local seleciona o arquivo no Explorador (ou abre a pasta fora do Windows).
     import loveyoursong.ui.main_window as main_window_module
 
-    class FakeDesktop:
-        opened: list[str] = []
+    opened_commands: list[str] = []
 
-        @staticmethod
-        def openUrl(url) -> bool:
-            FakeDesktop.opened.append(url.toLocalFile())
-            return True
+    class FakePopen:
+        def __init__(self, args, *a, **kwargs):
+            opened_commands.append(args)
 
-    original = main_window_module.QDesktopServices
-    main_window_module.QDesktopServices = FakeDesktop
-    try:
-        window._handle_track_context_choice(tracks["Beta"], "open_folder")
-    finally:
-        main_window_module.QDesktopServices = original
-    assert len(FakeDesktop.opened) == 1
-    assert Path(FakeDesktop.opened[0]) == folder
+    if os.name == "nt":
+        monkeypatch.setattr(main_window_module.subprocess, "Popen", FakePopen)
+        window._handle_track_context_choice(tracks["Beta"], "open_location")
+        assert len(opened_commands) == 1
+        assert "/select," in opened_commands[0]
+        assert absolute_path(beta) in opened_commands[0]
+    else:
+        opened_folders: list[str] = []
+
+        class FakeDesktop:
+            @staticmethod
+            def openUrl(url) -> bool:
+                opened_folders.append(url.toLocalFile())
+                return True
+
+        monkeypatch.setattr(main_window_module, "QDesktopServices", FakeDesktop)
+        window._handle_track_context_choice(tracks["Beta"], "open_location")
+        assert [Path(p) for p in opened_folders] == [folder]
+
+    # Copiar local envia o caminho completo para a área de transferência.
+    window._handle_track_context_choice(tracks["Beta"], "copy_location")
+    assert QGuiApplication.clipboard().text() == absolute_path(beta)
+    assert "copiado" in window._toast._text
 
 
 # ------------------------------------------------------------ persistência
@@ -1513,7 +1604,8 @@ def test_playlist_add_reorder_remove_and_picker(make_window, tmp_path, library):
         "Mover para baixo",
         "Remover da playlist",
         "Associar letra .lrc…",
-        "Abrir pasta",
+        "Abrir local do arquivo",
+        "Copiar local do arquivo",
     ]
     assert actions["move_up"].isEnabled() is False
     assert actions["move_down"].isEnabled() is True

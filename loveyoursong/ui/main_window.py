@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import os
+import subprocess
 from collections.abc import Iterable
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QTimer, QUrl, Qt
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
@@ -185,6 +186,9 @@ class MainWindow(QMainWindow):
         self._now_page.offsetStepRequested.connect(self.step_lyrics_offset)
         self._now_page.lineActivated.connect(self._on_line_activated)
         self._now_page.openLibraryRequested.connect(self.show_library)
+        self._now_page.openLocationRequested.connect(self._on_now_open_location)
+        self._now_page.copyLocationRequested.connect(self._on_now_copy_location)
+        self._now_page.locationMenuRequested.connect(self._show_now_location_menu)
 
         self._bar.playPauseRequested.connect(self.toggle_play)
         self._bar.previousRequested.connect(self.previous_track)
@@ -1277,10 +1281,78 @@ class MainWindow(QMainWindow):
                 icons.icon("x", theme.DANGER, 14), "Desvincular letra"
             )
         menu.addSeparator()
-        actions["open_folder"] = menu.addAction(
-            icons.icon("folder", theme.TEXT_SOFT, 14), "Abrir pasta"
-        )
+        self._add_location_menu_actions(menu, actions)
         return menu, actions
+
+    def _add_location_menu_actions(
+        self, menu: QMenu, actions: dict[str, object]
+    ) -> None:
+        actions["open_location"] = menu.addAction(
+            icons.icon("folder", theme.TEXT_SOFT, 14), "Abrir local do arquivo"
+        )
+        actions["copy_location"] = menu.addAction(
+            icons.icon("copy", theme.TEXT_SOFT, 14), "Copiar local do arquivo"
+        )
+
+    def _build_location_menu(self) -> tuple[QMenu, dict[str, object]]:
+        menu = QMenu(self)
+        actions: dict[str, object] = {}
+        self._add_location_menu_actions(menu, actions)
+        return menu, actions
+
+    def _show_now_location_menu(self, global_pos: QPoint) -> None:
+        track = self._current_track
+        if track is None:
+            return
+        menu, actions = self._build_location_menu()
+        chosen = menu.exec(global_pos)
+        if chosen is None:
+            return
+        for key, action in actions.items():
+            if chosen is action:
+                self._handle_track_context_choice(track, key)
+                break
+
+    def _on_now_open_location(self) -> None:
+        if self._current_track is not None:
+            self.open_file_location(self._current_track)
+
+    def _on_now_copy_location(self) -> None:
+        if self._current_track is not None:
+            self.copy_file_location(self._current_track)
+
+    def open_file_location(self, track: Track) -> bool:
+        candidate = absolute_path(track.path)
+        if not os.path.isfile(candidate):
+            self._toast.show_message("Arquivo não encontrado no disco.", "error", 3000)
+            return False
+        if os.name == "nt":
+            try:
+                subprocess.Popen(f'explorer.exe /select,"{candidate}"')
+                return True
+            except OSError:
+                pass
+        folder = str(Path(candidate).parent)
+        if os.path.isdir(folder) and QDesktopServices.openUrl(QUrl.fromLocalFile(folder)):
+            return True
+        self._toast.show_message(
+            "Não foi possível abrir o local do arquivo.", "error", 3000
+        )
+        return False
+
+    def copy_file_location(self, track: Track) -> bool:
+        candidate = absolute_path(track.path)
+        if not candidate:
+            return False
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is None:
+            self._toast.show_message(
+                "Não foi possível copiar o local do arquivo.", "error", 3000
+            )
+            return False
+        clipboard.setText(candidate)
+        self._toast.show_message("Local do arquivo copiado.", "success", 2200)
+        return True
 
     def _on_playlist_context(self, path: str, global_pos: QPoint) -> None:
         playlist = (
@@ -1329,7 +1401,7 @@ class MainWindow(QMainWindow):
             self.move_playlist_track(playlist_id, track.path, 1)
         elif key == "remove":
             self.remove_from_playlist(playlist_id, track.path)
-        elif key in ("associate", "disconnect", "open_folder"):
+        elif key in ("associate", "disconnect", "open_location", "copy_location"):
             self._handle_track_context_choice(track, key)
 
     def _build_add_to_playlist_menu(self) -> tuple[QMenu, dict[str, object]]:
@@ -1854,7 +1926,7 @@ class MainWindow(QMainWindow):
         if has_manual:
             actions["disconnect"] = menu.addAction(icons.icon("x", theme.DANGER, 14), "Desvincular letra")
         menu.addSeparator()
-        actions["open_folder"] = menu.addAction(icons.icon("folder", theme.TEXT_SOFT, 14), "Abrir pasta")
+        self._add_location_menu_actions(menu, actions)
         return menu, actions
 
     def _on_track_context(self, path: str, global_pos: QPoint) -> None:
@@ -1927,10 +1999,11 @@ class MainWindow(QMainWindow):
             self._store.save()
             self._toast.show_message("Letra desvinculada. O arquivo .lrc não foi apagado.", "info", 3200)
             return
-        if key == "open_folder":
-            folder = track.folder
-            if os.path.isdir(folder):
-                QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+        if key == "open_location":
+            self.open_file_location(track)
+            return
+        if key == "copy_location":
+            self.copy_file_location(track)
 
     def choose_lyrics_for(self, track_path: str) -> None:
         track = self._track_for_path(track_path) or self._resolve_playlist_entry(track_path)

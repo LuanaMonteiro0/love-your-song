@@ -81,7 +81,7 @@ Também funciona com `python love_your_song.py` ou dando dois cliques em `inicia
 2. As músicas aparecem com capa, título, artista, álbum, duração e o estado da letra (um selo **LRC** em verde-menta para letras sincronizadas ou um selo discreto para letras sem sincronia).
 3. Use a **busca** no canto superior direito (por título, artista, álbum ou nome do arquivo) e os botões de filtro **Tudo / Favoritas / Com letra / Sem letra**. A barra lateral também navega entre **Tocando agora**, **Biblioteca**, **Álbuns**, **Favoritas**, cada pasta adicionada e suas **playlists**.
 4. Clique em uma música para tocar. A faixa em reprodução ganha destaque dourado com um pequeno equalizador animado.
-5. Clique com o **botão direito** em qualquer música para: **Tocar agora**, **Favoritar / Remover das favoritas**, **Adicionar à playlist**, **Associar letra .lrc…**, **Desvincular letra** (quando há vínculo manual) e **Abrir pasta**.
+5. Clique com o **botão direito** em qualquer música para: **Tocar agora**, **Favoritar / Remover das favoritas**, **Adicionar à playlist**, **Associar letra .lrc…**, **Desvincular letra** (quando há vínculo manual), **Abrir local do arquivo** (abre o Explorador com o arquivo selecionado) e **Copiar local do arquivo** (copia o caminho completo).
 6. Para remover uma pasta da biblioteca, clique com o botão direito nela na barra lateral e escolha **Remover pasta da biblioteca**. **Nenhum arquivo do seu computador é apagado** — a pasta só deixa de ser exibida.
 7. A **última música ouvida** é lembrada: ao abrir o app, ela já fica preparada no player (sem começar a tocar) com a letra carregada.
 
@@ -91,7 +91,7 @@ Também funciona com `python love_your_song.py` ou dando dois cliques em `inicia
 2. Escolha **Álbuns** para ver uma grade com todos os álbuns daquela pasta. As faixas são agrupadas pela etiqueta **álbum**; quando o arquivo não tem essa etiqueta, vale o nome da subpasta onde ele está. Álbuns com artistas diferentes aparecem como **Vários artistas**.
 3. Cada cartão mostra a capa, o nome do álbum, o artista, a quantidade de faixas e a duração total. A busca e os chips **Tudo / Favoritas / Com letra / Sem letra** continuam valendo e filtram os álbuns e as faixas exibidas.
 4. Clique em um álbum para abrir o detalhe: capa maior, artista, quantidade de faixas, duração e a lista ordenada por número de faixa. Use **Tocar álbum** ou clique em uma faixa para montar a fila só com as músicas daquele álbum, respeitando **Aleatório** e **Repetição**.
-5. No detalhe, o coração e o menu de contexto funcionam como na biblioteca (**Tocar agora**, **Favoritar**, **Adicionar à playlist**, letras `.lrc` e **Abrir pasta**). **Voltar aos álbuns** retorna à grade; trocar para **Faixas**, limpar a pasta ou clicar em **Biblioteca / Álbuns / Favoritas** volta à lista normal (ou à visão global de álbuns, no caso de **Álbuns**).
+5. No detalhe, o coração e o menu de contexto funcionam como na biblioteca (**Tocar agora**, **Favoritar**, **Adicionar à playlist**, letras `.lrc`, **Abrir local do arquivo** e **Copiar local do arquivo**). **Voltar aos álbuns** retorna à grade; trocar para **Faixas**, limpar a pasta ou clicar em **Biblioteca / Álbuns / Favoritas** volta à lista normal (ou à visão global de álbuns, no caso de **Álbuns**).
 6. A visão de álbuns é só uma forma de organizar e tocar: nenhum arquivo, etiqueta ou `.lrc` é alterado, e o caminho de uma pasta ou álbum não fica salvo como preferência — ao abrir o app, as pastas continuam em **Faixas**.
 
 ### Álbuns da biblioteca
@@ -124,6 +124,7 @@ Depois de rodar o instalador (`instalar.bat`), o Love Your Song fica registrado 
 ### Tocando música
 
 - A barra inferior concentra capa, título/artista, **play/pausa**, **anterior/próxima**, **aleatório**, **repetição**, barra de progresso (arraste para buscar qualquer instante), **favorito**, atalho **Letra LRC** e **volume/mudo**. Clique na **capa** ou no **título** da música para abrir a tela **Tocando agora**.
+- **Onde está a música:** na tela **Tocando agora**, os botões **Abrir local do arquivo** e **Copiar local do arquivo** ficam logo abaixo de **Favoritar / Adicionar à playlist**. O primeiro abre o Explorador com o arquivo selecionado; o segundo copia o caminho completo para a área de transferência. As mesmas ações aparecem no botão direito sobre a capa/dados da música e nos menus de contexto da biblioteca, dos álbuns e das playlists. Passe o mouse sobre os botões para ver o caminho completo.
 - A fila é montada com as músicas visíveis no momento em que você inicia a reprodução (por exemplo, só as favoritas ou só uma pasta). Se a música tocada não estiver entre as visíveis, a fila usa a biblioteca inteira.
 - **Aleatório** mantém a música atual tocando e embaralha as demais; **Repetição** alterna entre *desligada*, *toda a fila* e *esta música*.
 - **Anterior**: se a música já passou de 3 segundos, volta ao início da mesma faixa; caso contrário, vai para a faixa anterior.
@@ -152,7 +153,7 @@ Toque no coração na lista, na barra do player ou na tela "Tocando agora" (ou p
 - **Criar:** clique no **+** ao lado de **PLAYLISTS** na barra lateral, ou use **Adicionar à playlist → Nova playlist…** no menu de contexto de uma música. O nome é validado (não pode ficar vazio nem repetir outro nome, ignorando maiúsculas e acentos).
 - **Abrir e organizar:** as playlists ficam na barra lateral com a contagem de músicas. Na página da playlist, use **Adicionar músicas** para escolher faixas da biblioteca numa lista pesquisável, a busca para filtrar e **Tocar tudo** para começar do início.
 - **Adicionar rápido:** no menu de contexto da biblioteca ou da playlist, escolha **Adicionar à playlist** e selecione a playlist (ou crie uma nova). Na tela **Tocando agora**, o botão **Adicionar à playlist** faz o mesmo com a música atual — inclusive uma faixa aberta com "Abrir com" que não está na biblioteca.
-- **Reordenar e remover:** clique com o botão direito em uma música da playlist para **Tocar agora**, **Favoritar**, **Mover para cima / Mover para baixo**, **Remover da playlist**, **Associar letra .lrc…**, **Desvincular letra** e **Abrir pasta**. A ordem é salva automaticamente.
+- **Reordenar e remover:** clique com o botão direito em uma música da playlist para **Tocar agora**, **Favoritar**, **Mover para cima / Mover para baixo**, **Remover da playlist**, **Associar letra .lrc…**, **Desvincular letra**, **Abrir local do arquivo** e **Copiar local do arquivo**. A ordem é salva automaticamente.
 - **Reprodução:** tocar uma faixa ou **Tocar tudo** monta a fila na ordem da playlist, respeitando **Aleatório** e **Repetição**. Músicas adicionadas da biblioteca ou abertas de fora continuam sem entrar na biblioteca; se um arquivo sumir ou for movido, o caminho fica guardado e a faixa é ignorada até o arquivo voltar.
 - **Renomear e excluir:** use os ícones de lápis/lixeira no topo da playlist ou clique com o botão direito no nome na barra lateral. **Excluir uma playlist nunca apaga músicas nem arquivos do computador**; a lista apenas deixa de existir.
 
@@ -192,7 +193,7 @@ Os atalhos valem quando o foco não está no campo de busca:
 
 ## Testes
 
-O projeto tem **86 testes automatizados** (núcleo, biblioteca, agrupamento por álbum, armazenamento, fila, letras `.lrc`, playlists e interface com player simulado):
+O projeto tem **87 testes automatizados** (núcleo, biblioteca, agrupamento por álbum, armazenamento, fila, letras `.lrc`, playlists e interface com player simulado):
 
 ```powershell
 cd love-your-song

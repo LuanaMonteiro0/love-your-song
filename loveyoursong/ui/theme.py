@@ -231,6 +231,25 @@ QPushButton[variant="soft"]:pressed {{
     background-color: #131F35;
     border: 1px solid #2A3E5E;
 }}
+QPushButton[variant="location"] {{
+    background-color: rgba(8, 14, 26, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    color: {MUTED};
+    border-radius: 10px;
+    padding: 6px 6px;
+    font-size: 10.5px;
+    font-weight: 600;
+}}
+QPushButton[variant="location"]:hover {{
+    background-color: #182640;
+    border: 1px solid #2A3E5E;
+    color: {TEXT};
+}}
+QPushButton[variant="location"]:pressed {{
+    background-color: #131F35;
+    border: 1px solid #2A3E5E;
+    color: {TEXT};
+}}
 QPushButton[variant="ghost"] {{
     color: {MUTED};
     border-radius: 9px;
