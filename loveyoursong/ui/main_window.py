@@ -196,6 +196,7 @@ class MainWindow(QMainWindow):
         self._bar.muteToggled.connect(self.toggle_mute)
         self._bar.favoriteToggled.connect(self._on_bar_favorite)
         self._bar.lyricsRequested.connect(self._on_lyrics_requested)
+        self._bar.nowPlayingRequested.connect(self.show_now_playing)
 
         self._player.positionChanged.connect(self._on_position_changed)
         self._player.durationChanged.connect(self._on_duration_changed)

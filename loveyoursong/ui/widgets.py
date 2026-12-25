@@ -19,6 +19,8 @@ from . import icons, theme
 class ElidedLabel(QWidget):
     """Rótulo de uma linha que corta com reticências e mostra o texto completo no tooltip."""
 
+    clicked = Signal()
+
     def __init__(
         self,
         text: str = "",
@@ -66,6 +68,14 @@ class ElidedLabel(QWidget):
 
     def minimumSizeHint(self):  # noqa: N802
         return QSize(20, int(QFontMetricsF(self._font).height() + 3))
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.rect().contains(event.position().toPoint())
+        ):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)

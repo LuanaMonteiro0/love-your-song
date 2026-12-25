@@ -123,7 +123,7 @@ Depois de rodar o instalador (`instalar.bat`), o Love Your Song fica registrado 
 
 ### Tocando música
 
-- A barra inferior concentra capa, título/artista, **play/pausa**, **anterior/próxima**, **aleatório**, **repetição**, barra de progresso (arraste para buscar qualquer instante), **favorito**, atalho **Letra LRC** e **volume/mudo**.
+- A barra inferior concentra capa, título/artista, **play/pausa**, **anterior/próxima**, **aleatório**, **repetição**, barra de progresso (arraste para buscar qualquer instante), **favorito**, atalho **Letra LRC** e **volume/mudo**. Clique na **capa** ou no **título** da música para abrir a tela **Tocando agora**.
 - A fila é montada com as músicas visíveis no momento em que você inicia a reprodução (por exemplo, só as favoritas ou só uma pasta). Se a música tocada não estiver entre as visíveis, a fila usa a biblioteca inteira.
 - **Aleatório** mantém a música atual tocando e embaralha as demais; **Repetição** alterna entre *desligada*, *toda a fila* e *esta música*.
 - **Anterior**: se a música já passou de 3 segundos, volta ao início da mesma faixa; caso contrário, vai para a faixa anterior.
@@ -192,7 +192,7 @@ Os atalhos valem quando o foco não está no campo de busca:
 
 ## Testes
 
-O projeto tem **85 testes automatizados** (núcleo, biblioteca, agrupamento por álbum, armazenamento, fila, letras `.lrc`, playlists e interface com player simulado):
+O projeto tem **86 testes automatizados** (núcleo, biblioteca, agrupamento por álbum, armazenamento, fila, letras `.lrc`, playlists e interface com player simulado):
 
 ```powershell
 cd love-your-song

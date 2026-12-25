@@ -14,16 +14,33 @@ from .widgets import ElidedLabel, GrooveSlider, IconButton, PlayButton
 
 
 class ThumbCover(QWidget):
+    clicked = Signal()
+
     def __init__(self, provider: CoverProvider, size: int = 56, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._provider = provider
         self._size = size
         self._pixmap = None
+        self._has_track = False
         self.setFixedSize(size, size)
 
     def set_track(self, track: Track | None) -> None:
         self._pixmap = self._provider.cover(track, self._size) if track is not None else None
+        self._has_track = track is not None
+        self.setCursor(
+            Qt.CursorShape.PointingHandCursor if self._has_track else Qt.CursorShape.ArrowCursor
+        )
+        self.setToolTip("Abrir Tocando agora" if self._has_track else "")
         self.update()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if (
+            self._has_track
+            and event.button() == Qt.MouseButton.LeftButton
+            and self.rect().contains(event.position().toPoint())
+        ):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
@@ -52,6 +69,7 @@ class PlayerBar(QWidget):
     muteToggled = Signal()
     favoriteToggled = Signal()
     lyricsRequested = Signal()
+    nowPlayingRequested = Signal()
 
     def __init__(self, provider: CoverProvider, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -178,12 +196,18 @@ class PlayerBar(QWidget):
         self._volume_slider.valueChanged.connect(self.volumeChanged.emit)
         self._mute.clicked.connect(self.muteToggled.emit)
         self._lyrics_button.clicked.connect(self.lyricsRequested.emit)
+        self._thumb.clicked.connect(self._request_now_playing)
+        self._title.clicked.connect(self._request_now_playing)
 
         self._apply_enabled(False)
         self.set_volume(85)
         self.set_repeat("off")
 
     # -- atualização de estado --------------------------------------------
+    def _request_now_playing(self) -> None:
+        if self._track is not None:
+            self.nowPlayingRequested.emit()
+
     def _apply_enabled(self, enabled: bool) -> None:
         for widget in (self._play, self._previous, self._next, self._seek, self._lyrics_button, self._shuffle, self._repeat):
             widget.setEnabled(enabled)
@@ -200,6 +224,7 @@ class PlayerBar(QWidget):
         if track is None:
             self._title.setText("Escolha uma música")
             self._artist.setText("Sua biblioteca está esperando")
+            self._title.setCursor(Qt.CursorShape.ArrowCursor)
             self._duration_ms = 0
             self._seek.set_maximum(1000)
             self._seek.set_value(0)
@@ -209,6 +234,8 @@ class PlayerBar(QWidget):
             self._apply_enabled(False)
             return
         self._title.setText(track.title)
+        self._title.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._title.setToolTip(f"{track.title} — Abrir Tocando agora")
         self._artist.setText(track.artist or "Artista desconhecido")
         self._duration_ms = max(0, track.duration_ms)
         self._seek.set_maximum(max(1, self._duration_ms or 1000))

@@ -783,6 +783,47 @@ def test_keyboard_shortcuts(make_window, library):
     window.library_page.clear_search()
 
 
+def test_click_cover_or_title_opens_now_playing(make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(_app(), window)
+
+    # Sem faixa carregada, capa e título não navegam.
+    center = window.bar._thumb.rect().center()
+    QTest.mouseClick(window.bar._thumb, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center)
+    QTest.mouseClick(
+        window.bar._title,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+        window.bar._title.rect().center(),
+    )
+    _app().processEvents()
+    assert window._stack.currentWidget() is window.library_page
+
+    window.play_path(files[1])
+    window.show_library()
+    assert window._stack.currentWidget() is window.library_page
+
+    # Clicar na capa abre "Tocando agora".
+    QTest.mouseClick(window.bar._thumb, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, center)
+    _app().processEvents()
+    assert window._stack.currentWidget() is window.now_page
+    assert window.sidebar.current_nav() == "now_playing"
+
+    # Clicar no título também abre "Tocando agora".
+    window.show_library()
+    assert window._stack.currentWidget() is window.library_page
+    QTest.mouseClick(
+        window.bar._title,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+        window.bar._title.rect().center(),
+    )
+    _app().processEvents()
+    assert window._stack.currentWidget() is window.now_page
+    assert window.sidebar.current_nav() == "now_playing"
+
+
 def test_lyrics_button_opens_now_playing(make_window, library):
     folder, files = library
     window, store, player = make_window(folder)
