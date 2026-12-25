@@ -43,6 +43,42 @@ function Set-KeyString {
     New-ItemProperty -LiteralPath $Path -Name $Name -Value $Value -PropertyType String -Force | Out-Null
 }
 
+function Set-KeyNone {
+    param([string]$Path, [string]$Name)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        New-Item -Path $Path -Force | Out-Null
+    }
+    $subKey = $Path -replace '^HKCU:\\', ''
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($subKey)
+    try {
+        $key.SetValue($Name, [byte[]]@(), [Microsoft.Win32.RegistryValueKind]::None)
+    } finally {
+        $key.Close()
+    }
+}
+
+function Remove-KeyValueIfExists {
+    param([string]$Path, [string]$Name)
+    if (Test-Path -LiteralPath $Path) {
+        Remove-ItemProperty -LiteralPath $Path -Name $Name -ErrorAction SilentlyContinue
+    }
+}
+
+function Notify-ShellAssociations {
+    try {
+        if (-not ("LoveYourSong.ShellNotify" -as [type])) {
+            Add-Type -Namespace LoveYourSong -Name ShellNotify -MemberDefinition @'
+[DllImport("shell32.dll")]
+public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+'@
+        }
+        # SHCNE_ASSOCCHANGED (0x08000000), SHCNF_FLUSH (0x1000)
+        [LoveYourSong.ShellNotify]::SHChangeNotify(0x08000000, 0x1000, [IntPtr]::Zero, [IntPtr]::Zero)
+    } catch {
+        # O registro ja foi gravado; apenas o aviso ao Explorer pode falhar.
+    }
+}
+
 if ($Remove) {
     Remove-KeyIfExists $appKey
     Remove-KeyIfExists $progKey
@@ -54,7 +90,10 @@ if ($Remove) {
     Remove-KeyIfExists $dirBgKey
     foreach ($ext in $extensions) {
         Remove-KeyIfExists "HKCU:\Software\Classes\SystemFileAssociations\$ext\shell\LoveYourSong"
+        Remove-KeyValueIfExists "HKCU:\Software\Classes\$ext\OpenWithProgids" $progId
+        Remove-KeyValueIfExists "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$ext\OpenWithProgids" $progId
     }
+    Notify-ShellAssociations
     Write-Host "Associacoes do Love Your Song removidas (HKCU)."
     exit 0
 }
@@ -85,6 +124,10 @@ Set-KeyDefault "$appKey\DefaultIcon" "$Exe,0"
 Set-KeyDefault "$appKey\shell\open\command" $command
 foreach ($ext in $extensions) {
     Set-KeyString "$appKey\SupportedTypes" $ext ""
+    # Torna o ProgID um handler reconhecido da extensao. Sem isso o Windows
+    # lista o app em "Abrir com", mas nao permite marcar "Sempre usar".
+    Set-KeyNone "HKCU:\Software\Classes\$ext\OpenWithProgids" $progId
+    Set-KeyNone "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\$ext\OpenWithProgids" $progId
 }
 
 # 2) ProgID e registro em "Aplicativos padrao" do Windows.
@@ -118,4 +161,5 @@ foreach ($ext in $extensions) {
     Set-KeyDefault "$key\command" $command
 }
 
+Notify-ShellAssociations
 Write-Host "Abrir com registrado para: $Exe"
