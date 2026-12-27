@@ -205,7 +205,7 @@ Os atalhos valem quando o foco não está no campo de busca:
 
 ## Testes
 
-O projeto tem **96 testes automatizados** (núcleo, biblioteca incluindo ALAC, agrupamento por álbum, armazenamento, aparência, fila, letras `.lrc`, playlists e interface com player simulado):
+O projeto tem **97 testes automatizados** (núcleo, biblioteca incluindo ALAC, agrupamento por álbum, armazenamento, aparência, fila, letras `.lrc`, playlists e interface com player simulado):
 
 ```powershell
 cd love-your-song

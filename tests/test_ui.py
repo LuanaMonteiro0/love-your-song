@@ -333,6 +333,44 @@ def test_play_flow_queue_and_transport(make_window, library):
     assert window.now_page.lyrics_view.active_index() == 1
 
 
+def test_player_bar_controls_stay_separated_and_play_is_clickable_at_min_width(qapp, make_window, library):
+    folder, files = library
+    window, store, player = make_window(folder)
+    run_scan(qapp, window)
+    window.play_path(files[0])
+    bar = window.bar
+
+    def deepest_at(widget, global_point):
+        child = widget.childAt(widget.mapFromGlobal(global_point))
+        if child is None:
+            return widget
+        return deepest_at(child, global_point)
+
+    # Em escala alta a janela pode ficar no tamanho mínimo lógico; a barra
+    # precisa encolher a coluna central em vez de deixar a direita cobrir o play.
+    for width, height in ((1060, 700), (1173, 700), (1320, 860)):
+        window.resize(width, height)
+        qapp.processEvents()
+        left = bar._left.geometry()
+        center = bar._center.geometry()
+        right = bar._right.geometry()
+        assert not left.intersects(center)
+        assert not center.intersects(right)
+        assert not left.intersects(right)
+        assert left.right() < center.left()
+        assert center.right() < right.left()
+        for widget in (bar._play, bar._previous, bar._next, bar._seek, bar._lyrics_button, bar._volume_slider):
+            hit = deepest_at(bar, widget.mapToGlobal(widget.rect().center()))
+            assert hit is widget, f"{widget!r} coberto por {hit!r} em {width}px"
+
+    # Clicar no círculo do play continua alternando a reprodução.
+    assert window.is_playing()
+    QTest.mouseClick(bar._play, Qt.MouseButton.LeftButton)
+    assert not window.is_playing()
+    QTest.mouseClick(bar._play, Qt.MouseButton.LeftButton)
+    assert window.is_playing()
+
+
 def test_ended_behaviour_with_repeat_modes(make_window, library):
     folder, files = library
     window, store, player = make_window(folder)

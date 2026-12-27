@@ -114,7 +114,10 @@ class PlayerBar(QWidget):
 
         # -- centro: controles + progresso ---------------------------------
         center = QWidget(self)
-        center.setFixedWidth(500)
+        self._center_desired_width = 500
+        self._center_min_width = 220
+        self._center_width = self._center_desired_width
+        center.setFixedWidth(self._center_desired_width)
         center_layout = QVBoxLayout(center)
         center_layout.setContentsMargins(0, 0, 0, 0)
         center_layout.setSpacing(2)
@@ -185,6 +188,11 @@ class PlayerBar(QWidget):
         right_layout.addWidget(self._volume_slider)
         outer.addWidget(right, 1)
 
+        self._left = left
+        self._center = center
+        self._right = right
+        self._update_center_width()
+
         # -- ligações ------------------------------------------------------
         self._play.clicked.connect(self.playPauseRequested.emit)
         self._previous.clicked.connect(self.previousRequested.emit)
@@ -207,6 +215,34 @@ class PlayerBar(QWidget):
     def apply_appearance(self) -> None:
         self._update_volume_icon()
         self.update()
+
+    def _update_center_width(self) -> None:
+        """Encolhe a coluna central em janelas estreitas/escaladas para não sobrepor os lados."""
+        if not hasattr(self, "_center"):
+            return
+        layout = self.layout()
+        if layout is None:
+            return
+        margins = layout.contentsMargins()
+        spacing = layout.spacing()
+        available = self.width() - margins.left() - margins.right() - spacing * 2
+        left_min = max(self._left.minimumWidth(), self._left.minimumSizeHint().width())
+        right_min = max(self._right.minimumWidth(), self._right.minimumSizeHint().width())
+        width = max(self._center_min_width, available - left_min - right_min)
+        width = min(self._center_desired_width, width)
+        if width == self._center_width:
+            return
+        self._center_width = width
+        self._center.setFixedWidth(width)
+        layout.activate()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._update_center_width()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._update_center_width()
 
     def _request_now_playing(self) -> None:
         if self._track is not None:
