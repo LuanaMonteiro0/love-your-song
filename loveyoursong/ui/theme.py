@@ -2,15 +2,21 @@
 
 A paleta é a mesma família visual do LRC Studio: azul-noite profundo, superfícies
 em camadas, texto creme, dourado quente como acento e verde-menta para detalhes.
+A aparência configurável (acento, letras e menus) fica em ``core.appearance`` e
+é aplicada aqui, sem exigir reiniciar o app — exceto a escala geral da interface,
+que o Qt só lê antes de criar a janela.
 """
 
 from __future__ import annotations
 
+import copy
 import sys
 from dataclasses import dataclass
 
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QPalette
 from PySide6.QtWidgets import QApplication, QWidget
+
+from ..core.appearance import DEFAULT_APPEARANCE, normalize_color, sanitize_appearance
 
 # Paleta --------------------------------------------------------------------
 BG = "#090E19"
@@ -100,6 +106,8 @@ def _make_font(family: str, size: float, weight: int, italic: bool) -> QFont:
 
 
 _FONTS: FontSet | None = None
+_APPEARANCE: dict = copy.deepcopy(DEFAULT_APPEARANCE)
+_AVAILABLE_FAMILIES: set[str] | None = None
 
 
 def fonts() -> FontSet:
@@ -109,11 +117,13 @@ def fonts() -> FontSet:
     return _FONTS
 
 
-def _pick_font(candidates: tuple[str, ...], available: set[str]) -> str:
-    for name in candidates:
-        if name in available:
-            return name
-    return candidates[-1]
+def appearance() -> dict:
+    """Cópia da configuração de aparência ativa (segura para quem só lê)."""
+    return dict(_APPEARANCE)
+
+
+def appearance_value(key: str, default=None):
+    return _APPEARANCE.get(key, default)
 
 
 def color(hex_value: str, alpha: int | None = None) -> QColor:
@@ -121,6 +131,101 @@ def color(hex_value: str, alpha: int | None = None) -> QColor:
     if alpha is not None:
         result.setAlpha(max(0, min(255, int(alpha))))
     return result
+
+
+def hex_to_rgba(hex_value: str, alpha: float | int) -> str:
+    """Converte ``#RRGGBB`` em ``rgba(r, g, b, a)`` para folhas de estilo."""
+    result = QColor(normalize_color(hex_value, "#000000"))
+    if isinstance(alpha, float) and 0.0 <= alpha <= 1.0:
+        alpha_value = alpha
+    else:
+        alpha_value = max(0.0, min(1.0, float(alpha) / 255.0))
+    return (
+        f"rgba({result.red()}, {result.green()}, {result.blue()}, {alpha_value:.3f})"
+    )
+
+
+def accent_rgb() -> tuple[int, int, int]:
+    result = QColor(ACCENT)
+    return result.red(), result.green(), result.blue()
+
+
+def accent_rgba(alpha: float | int) -> str:
+    return hex_to_rgba(ACCENT, alpha)
+
+
+def _pick_font(candidates: tuple[str, ...], available: set[str]) -> str:
+    for name in candidates:
+        if name in available:
+            return name
+    return candidates[-1]
+
+
+def available_families() -> set[str]:
+    global _AVAILABLE_FAMILIES
+    if _AVAILABLE_FAMILIES is None:
+        try:
+            _AVAILABLE_FAMILIES = set(QFontDatabase.families())
+        except Exception:
+            _AVAILABLE_FAMILIES = set()
+    return _AVAILABLE_FAMILIES
+
+
+def default_lyric_family() -> str:
+    return _pick_font(LYRIC_FONT_CANDIDATES, available_families())
+
+
+def resolve_lyric_family(settings: dict | None = None) -> str:
+    data = settings or _APPEARANCE
+    available = available_families()
+    requested = str(data.get("lyrics_font", "") or "").strip()
+    if requested and (not available or requested in available):
+        return requested
+    return default_lyric_family()
+
+
+def _derive_accent(accent_hex: str) -> None:
+    global ACCENT, ACCENT_HOVER, ACCENT_PRESSED, ACCENT_DEEP, ACCENT_INK
+    accent = normalize_color(accent_hex, DEFAULT_APPEARANCE["accent"])
+    ACCENT = accent
+    if accent == "#FFB454":
+        ACCENT_HOVER = "#FFC372"
+        ACCENT_PRESSED = "#E39A3B"
+        ACCENT_DEEP = "#F28B45"
+        ACCENT_INK = "#1B1305"
+        return
+    base = QColor(accent)
+    ACCENT_HOVER = base.lighter(112).name().upper()
+    ACCENT_PRESSED = base.darker(118).name().upper()
+    ACCENT_DEEP = base.darker(108).name().upper()
+    luminance = 0.299 * base.red() + 0.587 * base.green() + 0.114 * base.blue()
+    ACCENT_INK = "#1B1305" if luminance >= 140 else "#FFFFFF"
+
+
+def _set_config_state(settings: dict | None) -> dict:
+    global _APPEARANCE
+    _APPEARANCE = sanitize_appearance(settings)
+    _derive_accent(_APPEARANCE["accent"])
+    return _APPEARANCE
+
+
+def _build_font_set() -> FontSet:
+    available = available_families()
+    return FontSet(
+        ui=_pick_font(UI_FONT_CANDIDATES, available),
+        display=_pick_font(DISPLAY_FONT_CANDIDATES, available),
+        lyric=resolve_lyric_family(_APPEARANCE),
+        mono=_pick_font(MONO_FONT_CANDIDATES, available),
+    )
+
+
+def _apply_app(app: QApplication, chosen: FontSet) -> None:
+    font = QFont(chosen.ui)
+    font.setPointSizeF(10)
+    font.setHintingPreference(QFont.HintingPreference.PreferDefaultHinting)
+    app.setFont(font)
+    app.setPalette(_dark_palette())
+    app.setStyleSheet(build_stylesheet(chosen))
 
 
 def _dark_palette() -> QPalette:
@@ -144,29 +249,40 @@ def _dark_palette() -> QPalette:
     return palette
 
 
-def apply_theme(app: QApplication) -> FontSet:
-    """Aplica o tema escuro e devolve o conjunto de fontes escolhido."""
+def apply_theme(app: QApplication, settings: dict | None = None) -> FontSet:
+    """Aplica o tema e a aparência; devolve o conjunto de fontes escolhido."""
     global _FONTS
+    _set_config_state(settings if settings is not None else _APPEARANCE)
     app.setStyle("Fusion")
-    available = set(QFontDatabase.families())
-    chosen = FontSet(
-        ui=_pick_font(UI_FONT_CANDIDATES, available),
-        display=_pick_font(DISPLAY_FONT_CANDIDATES, available),
-        lyric=_pick_font(LYRIC_FONT_CANDIDATES, available),
-        mono=_pick_font(MONO_FONT_CANDIDATES, available),
-    )
+    chosen = _build_font_set()
     _FONTS = chosen
-
-    font = QFont(chosen.ui)
-    font.setPointSizeF(10)
-    font.setHintingPreference(QFont.HintingPreference.PreferDefaultHinting)
-    app.setFont(font)
-    app.setPalette(_dark_palette())
-    app.setStyleSheet(build_stylesheet(chosen))
+    _apply_app(app, chosen)
     return chosen
 
 
-def build_stylesheet(f: FontSet) -> str:
+def configure(settings: dict, app: QApplication | None = None) -> dict:
+    """Atualiza a aparência em tempo real (sem precisar reiniciar o app)."""
+    global _FONTS
+    active = _set_config_state(settings)
+    if app is None:
+        app = QApplication.instance()
+    if app is not None:
+        chosen = _build_font_set()
+        _FONTS = chosen
+        _apply_app(app, chosen)
+    return dict(active)
+
+
+def build_stylesheet(f: FontSet, settings: dict | None = None) -> str:
+    m = sanitize_appearance(settings if settings is not None else _APPEARANCE)
+    menu_font = int(m["menu_font_size"])
+    menu_padding = max(4, round(menu_font * 0.50))
+    menu_item_v = max(4, round(menu_font * 0.58))
+    menu_item_right = max(14, round(menu_font * 1.85))
+    menu_item_left = max(8, round(menu_font * 0.80))
+    menu_radius = max(4, round(menu_font * 0.42))
+    menu_sep_margin = max(3, round(menu_font * 0.42))
+    menu_sep_side = max(4, round(menu_font * 0.55))
     return f"""
 /* ---------- Base ---------- */
 QMainWindow, QDialog {{
@@ -180,12 +296,12 @@ QLabel {{
     background: transparent;
 }}
 QToolTip {{
-    background-color: #1B2940;
-    color: {TEXT};
-    border: 1px solid #33486A;
+    background-color: {m['menu_bg']};
+    color: {m['menu_text']};
+    border: 1px solid {m['menu_border']};
     border-radius: 6px;
     padding: 6px 9px;
-    font-size: 12px;
+    font-size: {max(10, menu_font - 1)}px;
 }}
 
 /* ---------- Botões de texto ---------- */
@@ -403,7 +519,7 @@ QLineEdit#searchField {{
     selection-color: {ACCENT_INK};
 }}
 QLineEdit#searchField:focus {{
-    border-color: #A9763D;
+    border-color: {ACCENT_PRESSED};
     background-color: #0D1626;
 }}
 
@@ -432,27 +548,121 @@ QMessageBox QPushButton:default {{
     font-weight: 700;
 }}
 
+/* ---------- Aparência (diálogo de configurações) ---------- */
+QListWidget#appearanceNav {{
+    background-color: {SURFACE_SOFT};
+    border: 1px solid {BORDER};
+    border-radius: 14px;
+    padding: 6px;
+    outline: none;
+    color: {TEXT_SOFT};
+    font-size: 13px;
+}}
+QListWidget#appearanceNav::item {{
+    padding: 11px 12px;
+    border-radius: 9px;
+    margin: 2px 0;
+}}
+QListWidget#appearanceNav::item:hover:!selected {{
+    background-color: #162238;
+    color: {TEXT};
+}}
+QListWidget#appearanceNav::item:selected {{
+    background-color: {accent_rgba(0.18)};
+    color: {TEXT};
+    font-weight: 700;
+}}
+QLineEdit#colorHex {{
+    background-color: {FIELD};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+    padding: 6px 8px;
+    color: {TEXT};
+    font-family: "{f.mono}";
+    font-size: 12px;
+    selection-background-color: {ACCENT};
+    selection-color: {ACCENT_INK};
+}}
+QLineEdit#colorHex:focus {{
+    border-color: {ACCENT};
+}}
+QLineEdit#colorHex[invalid="true"] {{
+    border-color: {DANGER};
+}}
+QComboBox {{
+    background-color: {FIELD};
+    border: 1px solid {BORDER};
+    border-radius: 10px;
+    padding: 7px 10px;
+    color: {TEXT};
+    font-size: 12px;
+    min-height: 20px;
+}}
+QComboBox:hover {{
+    border-color: {BORDER_STRONG};
+}}
+QComboBox:focus, QComboBox:on {{
+    border-color: {ACCENT};
+}}
+QComboBox QAbstractItemView {{
+    background-color: {SURFACE};
+    border: 1px solid {BORDER_STRONG};
+    color: {TEXT_SOFT};
+    selection-background-color: {ACCENT};
+    selection-color: {ACCENT_INK};
+    outline: none;
+    padding: 4px;
+}}
+QSlider::groove:horizontal {{
+    height: 5px;
+    background: #22304A;
+    border-radius: 2px;
+}}
+QSlider::sub-page:horizontal {{
+    background: {ACCENT};
+    border-radius: 2px;
+}}
+QSlider::handle:horizontal {{
+    width: 16px;
+    height: 16px;
+    margin: -6px 0;
+    border-radius: 8px;
+    background: #FFF7E8;
+    border: 1px solid {ACCENT_DEEP};
+}}
+QSlider::handle:horizontal:hover {{
+    background: #FFFFFF;
+    border: 1px solid {ACCENT};
+}}
+QScrollArea#appearanceScroll {{
+    background: transparent;
+    border: none;
+}}
+
 /* ---------- Menus ---------- */
 QMenu {{
-    background-color: #111B2D;
-    border: 1px solid {BORDER_STRONG};
+    background-color: {m['menu_bg']};
+    border: 1px solid {m['menu_border']};
     border-radius: 10px;
-    padding: 6px;
+    padding: {menu_padding}px;
 }}
 QMenu::item {{
-    color: {TEXT_SOFT};
-    padding: 7px 22px 7px 12px;
-    border-radius: 6px;
-    font-size: 12px;
+    color: {m['menu_text']};
+    padding: {menu_item_v}px {menu_item_right}px {menu_item_v}px {menu_item_left}px;
+    border-radius: {menu_radius}px;
+    font-size: {menu_font}px;
 }}
 QMenu::item:selected {{
-    background-color: #1C2D4A;
-    color: {TEXT};
+    background-color: {m['menu_hover_bg']};
+    color: {m['menu_hover_text']};
+}}
+QMenu::item:disabled {{
+    color: {FAINT};
 }}
 QMenu::separator {{
     height: 1px;
-    background: {BORDER};
-    margin: 5px 8px;
+    background: {m['menu_separator']};
+    margin: {menu_sep_margin}px {menu_sep_side}px;
 }}
 
 /* ---------- Barras de rolagem ---------- */

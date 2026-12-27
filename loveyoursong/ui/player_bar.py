@@ -204,6 +204,10 @@ class PlayerBar(QWidget):
         self.set_repeat("off")
 
     # -- atualização de estado --------------------------------------------
+    def apply_appearance(self) -> None:
+        self._update_volume_icon()
+        self.update()
+
     def _request_now_playing(self) -> None:
         if self._track is not None:
             self.nowPlayingRequested.emit()
@@ -348,11 +352,15 @@ class PlayerBar(QWidget):
         painter.fillRect(rect, gradient)
         painter.setPen(QPen(QColor(31, 46, 70, 230), 1.0))
         painter.drawLine(0, 0, self.width(), 0)
-        # Fio dourado bem discreto no topo, só na área central.
+        # Fio de destaque bem discreto no topo, só na área central.
         line = QLinearGradient(0, 0, self.width(), 0)
-        line.setColorAt(0.0, QColor(255, 180, 84, 0))
-        line.setColorAt(0.5, QColor(255, 180, 84, 42))
-        line.setColorAt(1.0, QColor(255, 180, 84, 0))
+        accent = QColor(theme.ACCENT)
+        accent.setAlpha(0)
+        line.setColorAt(0.0, accent)
+        accent.setAlpha(42)
+        line.setColorAt(0.5, accent)
+        accent.setAlpha(0)
+        line.setColorAt(1.0, accent)
         painter.setPen(QPen(line, 1.0))
         painter.drawLine(0, 1, self.width(), 1)
         painter.end()

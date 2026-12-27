@@ -67,7 +67,43 @@ def test_supported_audio_extensions() -> None:
         and is_supported_audio("c.m4a")
         and is_supported_audio("d.MP4")
     )
+    assert is_supported_audio("e.alac")
     assert not is_supported_audio("capa.jpg") and not is_supported_audio("letra.lrc")
+
+
+def test_alac_in_m4a_mp4_and_alac_extension_is_supported(music_dir: Path) -> None:
+    fixture = Path(__file__).resolve().parent / "fixtures" / "alac_tone.m4a"
+    for filename in ("faixa_alac.m4a", "faixa_alac.mp4", "faixa_alac.alac"):
+        path = music_dir / filename
+        path.write_bytes(fixture.read_bytes())
+        assert is_supported_audio(path)
+        track = read_track(path)
+        assert track.title == "Faixa ALAC"
+        assert track.artist == "Artista Lossless"
+        assert track.album == "Álbum Sem Perdas"
+        assert track.track_no == 4
+        assert track.format == "ALAC"
+        assert track.format_label.startswith("ALAC ·")
+        assert track.sample_rate == 8000
+        assert track.bits_per_sample == 16
+        assert 350 <= track.duration_ms <= 450
+        assert read_cover_art(path) is None
+
+    result = scan_folders([music_dir])
+    assert len(result.tracks) == 3
+    assert {track.format for track in result.tracks} == {"ALAC"}
+    assert {track.title for track in result.tracks} == {"Faixa ALAC"}
+
+
+def test_corrupt_alac_file_falls_back_gracefully(music_dir: Path) -> None:
+    path = music_dir / "Artista - Título ALAC Quebrado.alac"
+    path.write_bytes(b"isto nao e um container mp4")
+    assert is_supported_audio(path)
+    track = read_track(path)
+    assert track.title == "Título ALAC Quebrado"
+    assert track.artist == "Artista"
+    assert track.duration_ms == 0
+    assert read_cover_art(path) is None
 
 
 def test_scan_folders_includes_mp4_music(music_dir: Path) -> None:

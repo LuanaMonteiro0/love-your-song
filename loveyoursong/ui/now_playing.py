@@ -477,6 +477,24 @@ class NowPlayingPage(QWidget):
 
         layout.addWidget(self._lyrics_card, 1)
         self._stack.setCurrentWidget(self._empty_track)
+        self.apply_appearance()
+
+    def apply_appearance(self, settings: dict | None = None) -> None:
+        """Aplica cores/tamanhos das letras sem recriar a tela Tocando agora."""
+        active = settings or theme.appearance()
+        panel = QColor(active.get("lyrics_panel_color", "#080E1A"))
+        try:
+            opacity = max(0, min(100, int(active.get("lyrics_panel_opacity", 58)))) / 100.0
+        except (TypeError, ValueError):
+            opacity = 0.58
+        self._lyrics_card.setStyleSheet(
+            f"QFrame#lyricsPanel {{ background-color: rgba({panel.red()}, {panel.green()}, {panel.blue()}, {opacity:.3f});"
+            " border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 24px; }"
+        )
+        self._artist_label.set_color(theme.ACCENT_HOVER)
+        self._offset_control.set_offset(self._offset_ms)
+        self._lyrics_view.refresh_appearance()
+        self.update()
 
     def _emit_add_to_playlist(self) -> None:
         pos = self._playlist_button.mapToGlobal(QPoint(0, self._playlist_button.height() + 4))

@@ -10,7 +10,7 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
-$extensions = @(".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".mp4", ".aac", ".wma")
+$extensions = @(".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".mp4", ".alac", ".aac", ".wma")
 $appKey = "HKCU:\Software\Classes\Applications\Love Your Song.exe"
 $progId = "LoveYourSong.Audio"
 $progKey = "HKCU:\Software\Classes\$progId"

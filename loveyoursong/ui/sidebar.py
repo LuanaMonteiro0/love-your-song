@@ -55,8 +55,7 @@ class _SideItem(QAbstractButton):
         self._font_size = font_size
         self._count = ""
         self._hovered = False
-        self._accent = theme.ACCENT
-        self._active_bg = (255, 180, 84)
+        self._accent_role = "accent"
         self._tooltip_text = ""
         self.setCheckable(True)
         self.setFixedHeight(height)
@@ -97,7 +96,9 @@ class _SideItem(QAbstractButton):
         rect = QRectF(self.rect())
         active = self.isChecked()
         hovered = self._hovered and not active
-        r, g, b = self._active_bg
+        accent_hex = theme.MINT if self._accent_role == "mint" else theme.ACCENT
+        accent = QColor(accent_hex)
+        r, g, b = accent.red(), accent.green(), accent.blue()
 
         if active:
             gradient = QLinearGradient(rect.left(), 0, rect.right(), 0)
@@ -107,14 +108,14 @@ class _SideItem(QAbstractButton):
             painter.setBrush(gradient)
             painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(self._accent))
+            painter.setBrush(accent)
             painter.drawRoundedRect(QRectF(rect.left() + 1.5, rect.center().y() - 9, 3.0, 18), 1.5, 1.5)
         elif hovered:
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(255, 255, 255, 15))
             painter.drawRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), 12, 12)
 
-        icon_color = self._accent if active else (theme.TEXT_SOFT if hovered else theme.MUTED)
+        icon_color = accent_hex if active else (theme.TEXT_SOFT if hovered else theme.MUTED)
         pixmap = icons.pixmap(self._icon_name, icon_color, self._icon_size)
         icon_x = 13.0
         painter.drawPixmap(
@@ -135,7 +136,7 @@ class _SideItem(QAbstractButton):
             count_metrics = QFontMetricsF(count_font)
             count_width = count_metrics.horizontalAdvance(self._count)
             painter.setFont(count_font)
-            painter.setPen(QColor(self._accent if active else theme.FAINT))
+            painter.setPen(accent if active else QColor(theme.FAINT))
             painter.drawText(
                 QRectF(self.width() - count_width - 14, 0, count_width + 2, self.height()),
                 int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight),
@@ -165,8 +166,7 @@ class FolderButton(_SideItem):
     def __init__(self, path: str, text: str, parent: QWidget | None = None) -> None:
         super().__init__(text, "folder", parent=parent, height=38, icon_size=16, font_size=12.5)
         self.path = path
-        self._accent = theme.MINT
-        self._active_bg = (90, 216, 181)
+        self._accent_role = "mint"
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         menu = QMenu(self)
@@ -186,8 +186,7 @@ class PlaylistButton(_SideItem):
     def __init__(self, playlist_id: str, text: str, parent: QWidget | None = None) -> None:
         super().__init__(text, "playlist", parent=parent, height=38, icon_size=16, font_size=12.5)
         self.playlist_id = playlist_id
-        self._accent = theme.ACCENT
-        self._active_bg = (255, 180, 84)
+        self._accent_role = "accent"
 
     def contextMenuEvent(self, event) -> None:  # noqa: N802
         menu = QMenu(self)
@@ -211,6 +210,7 @@ class Sidebar(QWidget):
     playlistAddRequested = Signal()
     playlistRenameRequested = Signal(str)
     playlistDeleteRequested = Signal(str)
+    settingsRequested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -237,9 +237,10 @@ class Sidebar(QWidget):
         brand_text.setContentsMargins(0, 0, 0, 0)
         brand_text.setSpacing(0)
         name = QLabel(
-            'Love Your <span style="color: #FFB454;">Song</span>',
+            f'Love Your <span style="color: {theme.ACCENT};">Song</span>',
             self,
         )
+        self._brand_name = name
         name.setFont(theme.fonts().display_font(17.5, 800))
         name.setStyleSheet(f"color: {theme.TEXT};")
         tagline = QLabel("seu player, sua letra", self)
@@ -347,6 +348,16 @@ class Sidebar(QWidget):
         self._folders_scroll.setWidget(self._folders_host)
         layout.addWidget(self._folders_scroll, 1)
 
+        # -- acesso rápido às configurações de aparência --------------------
+        self._settings_button = _SideItem(
+            "Configurações", "settings", parent=self, height=36, icon_size=16, font_size=12.0
+        )
+        self._settings_button.setCheckable(False)
+        self._settings_button.setToolTip("Aparência, letras e menus (Ctrl+,)")
+        self._settings_button.clicked.connect(self.settingsRequested.emit)
+        layout.addWidget(self._settings_button)
+        layout.addSpacing(8)
+
         # -- dica + versão --------------------------------------------------
         tip = QFrame(self)
         tip.setObjectName("tipCard")
@@ -357,6 +368,7 @@ class Sidebar(QWidget):
         tip_layout.setContentsMargins(12, 10, 12, 11)
         tip_layout.setSpacing(9)
         tip_icon = QLabel(tip)
+        self._tip_icon = tip_icon
         tip_icon.setPixmap(icons.pixmap("sparkle", theme.ACCENT, 15))
         tip_icon.setFixedSize(15, 18)
         tip_icon.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -383,6 +395,23 @@ class Sidebar(QWidget):
         self._rebuild_playlists()
 
     # -- API ---------------------------------------------------------------
+    @property
+    def settings_button(self) -> QAbstractButton:
+        return self._settings_button
+
+    def apply_appearance(self) -> None:
+        """Atualiza cores derivadas do acento sem recriar a barra lateral."""
+        self._brand_name.setText(f'Love Your <span style="color: {theme.ACCENT};">Song</span>')
+        self._tip_icon.setPixmap(icons.pixmap("sparkle", theme.ACCENT, 15))
+        for button in (
+            *self._nav_buttons.values(),
+            *self._folder_buttons,
+            *self._playlist_buttons,
+            self._settings_button,
+        ):
+            button.update()
+        self.update()
+
     def set_active_nav(self, key: str) -> None:
         self._active_nav = key
         if key in self._nav_buttons:
@@ -526,7 +555,10 @@ class Sidebar(QWidget):
         from PySide6.QtGui import QRadialGradient
 
         glow = QRadialGradient(QPointF(36, 40), 150)
-        glow.setColorAt(0.0, QColor(255, 170, 80, 26))
-        glow.setColorAt(1.0, QColor(255, 170, 80, 0))
+        glow_color = QColor(theme.ACCENT)
+        glow_color.setAlpha(26)
+        glow.setColorAt(0.0, glow_color)
+        glow_color.setAlpha(0)
+        glow.setColorAt(1.0, glow_color)
         painter.fillRect(QRectF(0, 0, self.width(), 180), glow)
         painter.end()

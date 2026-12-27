@@ -559,7 +559,7 @@ class LibraryEmptyState(QWidget):
         self._title.setStyleSheet(f"color: {theme.TEXT};")
         layout.addWidget(self._title)
         self._subtitle = QLabel(
-            "Adicione a pasta onde estão suas músicas. O Love Your Song lê MP3, FLAC, WAV, MP4, M4A,\n"
+            "Adicione a pasta onde estão suas músicas. O Love Your Song lê MP3, FLAC, WAV, ALAC, MP4, M4A,\n"
             "OGG e mais — e encontra sozinho os arquivos .lrc com o mesmo nome do áudio.",
             self,
         )
@@ -600,7 +600,7 @@ class LibraryEmptyState(QWidget):
         else:
             self._title.setText("Sua biblioteca está vazia")
             self._subtitle.setText(
-                "Adicione a pasta onde estão suas músicas. O Love Your Song lê MP3, FLAC, WAV, MP4, M4A,\n"
+                "Adicione a pasta onde estão suas músicas. O Love Your Song lê MP3, FLAC, WAV, ALAC, MP4, M4A,\n"
                 "OGG e mais — e encontra sozinho os arquivos .lrc com o mesmo nome do áudio."
             )
             self._button.setVisible(True)

@@ -24,6 +24,7 @@ AUDIO_EXTENSIONS: tuple[str, ...] = (
     ".opus",
     ".m4a",
     ".mp4",
+    ".alac",
     ".aac",
     ".wma",
 )
@@ -168,6 +169,45 @@ def _looks_like_mpeg_audio(file_path: Path) -> bool:
     return len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0
 
 
+def _looks_like_mp4_container(file_path: Path) -> bool:
+    """Reconhece contêiner MP4/M4A (inclusive ALAC) pelo cabeçalho ``ftyp``."""
+    try:
+        with file_path.open("rb") as handle:
+            head = handle.read(12)
+    except OSError:
+        return False
+    return len(head) >= 8 and head[4:8] == b"ftyp"
+
+
+def _open_audio_file(file_path: Path, *, easy: bool = False):
+    """Abre o áudio escolhendo MP4/M4A/ALAC explicitamente quando necessário."""
+    try:
+        suffix = file_path.suffix.casefold()
+        if suffix in (".m4a", ".mp4", ".alac") or _looks_like_mp4_container(file_path):
+            if easy:
+                from mutagen.easymp4 import EasyMP4
+
+                return EasyMP4(str(file_path))
+            from mutagen.mp4 import MP4
+
+            return MP4(str(file_path))
+        import mutagen
+
+        return mutagen.File(str(file_path), easy=easy)
+    except Exception:
+        return None
+
+
+def _format_label(file_path: Path, info: object | None) -> str:
+    """Mostra ALAC explicitamente quando o codec é Apple Lossless."""
+    suffix = file_path.suffix.lstrip(".").upper() or "ÁUDIO"
+    codec = str(getattr(info, "codec", "") or "").strip().casefold()
+    description = str(getattr(info, "codec_description", "") or "").strip().casefold()
+    if suffix == "ALAC" or codec == "alac" or description == "alac":
+        return "ALAC"
+    return suffix
+
+
 def _id3_frame_text(tags: object, key: str) -> str:
     if tags is None:
         return ""
@@ -238,6 +278,7 @@ def read_track(path: str | Path) -> Track:
     metadata = None
     if file_path.suffix.casefold() == ".mp3":
         metadata = _read_mpeg_metadata(file_path)
+    detected_format = file_path.suffix.lstrip(".").upper() or "ÁUDIO"
     if metadata is not None:
         title = metadata["title"]
         artist = metadata["artist"]
@@ -248,22 +289,17 @@ def read_track(path: str | Path) -> Track:
         bits = metadata["bits"]
         bitrate = metadata["bitrate"]
     else:
-        try:
-            import mutagen
-
-            audio = mutagen.File(str(file_path), easy=True)
-        except Exception:
-            audio = None
-
+        audio = _open_audio_file(file_path, easy=True)
         if audio is not None:
+            info = getattr(audio, "info", None)
             try:
-                info = audio.info
                 duration_ms = max(0, int(round(float(getattr(info, "length", 0.0) or 0.0) * 1000)))
                 sample_rate = int(getattr(info, "sample_rate", 0) or 0)
                 bits = int(getattr(info, "bits_per_sample", 0) or 0)
                 bitrate = int(getattr(info, "bitrate", 0) or 0)
             except Exception:
                 pass
+            detected_format = _format_label(file_path, info)
             tags = getattr(audio, "tags", None)
             title = _tag_value(tags, ("title", "TIT2", "\xa9nam", "Title"))
             artist = _tag_value(tags, ("artist", "TPE1", "\xa9ART", "Author", "WM/Author"))
@@ -271,6 +307,8 @@ def read_track(path: str | Path) -> Track:
             track_no = _parse_track_number(
                 _tag_value(tags, ("tracknumber", "TRCK", "trkn", "WM/TrackNumber"))
             )
+        elif file_path.suffix.casefold() == ".alac":
+            detected_format = "ALAC"
 
     fallback_title, fallback_artist = _fallback_names(file_path)
     if not title:
@@ -287,7 +325,7 @@ def read_track(path: str | Path) -> Track:
         album=album.strip(),
         duration_ms=duration_ms,
         track_no=track_no,
-        format=file_path.suffix.lstrip(".").upper(),
+        format=detected_format,
         sample_rate=sample_rate,
         bits_per_sample=bits,
         bitrate=bitrate,
@@ -314,12 +352,7 @@ def read_cover_art(path: str | Path) -> bytes | None:
             except Exception:
                 return None
             return None
-    try:
-        import mutagen
-
-        audio = mutagen.File(str(file_path))
-    except Exception:
-        return None
+    audio = _open_audio_file(file_path, easy=False)
     if audio is None:
         return None
     try:

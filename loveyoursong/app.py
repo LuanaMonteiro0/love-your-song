@@ -45,7 +45,66 @@ def parse_open_paths(args: Iterable[str]) -> list[str]:
     return paths
 
 
-def create_app(argv: list[str] | None = None):
+def _windows_logical_width() -> float | None:
+    """Largura útil aproximada do monitor principal, em pixels lógicos."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)  # por monitor
+        except Exception:
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
+                pass
+        user32 = ctypes.windll.user32
+        physical_width = int(user32.GetSystemMetrics(0))
+        if physical_width <= 0:
+            return None
+        try:
+            dpi = int(user32.GetDpiForSystem())
+        except Exception:
+            dpi = 96
+            try:
+                hdc = user32.GetDC(0)
+                dpi = int(ctypes.windll.gdi32.GetDeviceCaps(hdc, 88)) or 96  # LOGPIXELSX
+                user32.ReleaseDC(0, hdc)
+            except Exception:
+                pass
+        return physical_width * 96.0 / max(1, dpi)
+    except Exception:
+        return None
+
+
+def resolve_startup_ui_scale(appearance: dict, logical_width: float | None = None) -> int:
+    """Resolve a escala efetiva (percentual) antes de criar o QApplication."""
+    from .core.appearance import sanitize_appearance, suggest_ui_scale
+
+    data = sanitize_appearance(appearance)
+    configured = int(data.get("ui_scale", 0))
+    if configured > 0:
+        return configured
+    if logical_width is None:
+        logical_width = _windows_logical_width()
+    if not logical_width or logical_width <= 0:
+        return 100
+    return int(suggest_ui_scale(logical_width))
+
+
+def configure_startup_scale(appearance: dict, logical_width: float | None = None) -> int:
+    """Grava ``QT_SCALE_FACTOR`` antes do Qt nascer (a escala exige reiniciar)."""
+    scale = resolve_startup_ui_scale(appearance, logical_width)
+    if scale == 100:
+        os.environ.pop("QT_SCALE_FACTOR", None)
+    else:
+        factor = f"{scale / 100.0:.2f}".rstrip("0").rstrip(".")
+        os.environ["QT_SCALE_FACTOR"] = factor
+    return scale
+
+
+def create_app(argv: list[str] | None = None, appearance: dict | None = None):
     """Cria (ou reaproveita) o QApplication já com tema, fontes e ícone."""
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QGuiApplication
@@ -65,7 +124,7 @@ def create_app(argv: list[str] | None = None):
     app.setOrganizationName("LoveYourSong")
     app.setApplicationVersion(__version__)
     app.setDesktopFileName("love-your-song")
-    theme.apply_theme(app)
+    theme.apply_theme(app, appearance)
     app.setWindowIcon(make_app_icon())
     return app
 
@@ -168,15 +227,17 @@ def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv if argv is None else argv)
     program = raw[0] if raw else "Love Your Song"
     open_paths = parse_open_paths(raw[1:])
-    app = create_app([program])
-
-    if _send_open_request(open_paths):
-        return 0
 
     from .core.store import Store
     from .ui.main_window import MainWindow
 
     store = Store()
+    configure_startup_scale(store.appearance)
+    app = create_app([program], appearance=store.appearance)
+
+    if _send_open_request(open_paths):
+        return 0
+
     window = MainWindow(store, open_paths=open_paths)
     open_server = _OpenRequestServer(window)
     window.show()

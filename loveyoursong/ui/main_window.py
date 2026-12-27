@@ -23,12 +23,14 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.albums import group_tracks_by_album
+from ..core.appearance import sanitize_appearance
 from ..core.library import Track, find_same_music, is_supported_audio, read_track
 from ..core.lrc import Lyrics, find_sidecar_lrc, load_lyrics, looks_like_lrc
 from ..core.queue import PlayQueue
 from ..core.store import REPEAT_MODES, Store, absolute_path, normalize_key
 from ..core.util import natural_key
 from . import icons, theme
+from .appearance_dialog import AppearanceDialog
 from .audio import AudioPlayer
 from .cover import CoverProvider
 from .library_page import LibraryPage
@@ -65,6 +67,7 @@ class MainWindow(QMainWindow):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
+        theme.configure(store.appearance)
         self._store = store
         self._provider = provider or CoverProvider()
         self._player = player if player is not None else AudioPlayer(self, volume=store.volume)
@@ -158,6 +161,7 @@ class MainWindow(QMainWindow):
         self._sidebar.playlistAddRequested.connect(self._on_new_playlist)
         self._sidebar.playlistRenameRequested.connect(self._on_rename_playlist)
         self._sidebar.playlistDeleteRequested.connect(self._on_delete_playlist)
+        self._sidebar.settingsRequested.connect(self.open_appearance_settings)
 
         self._library_page.playRequested.connect(self._on_library_play)
         self._library_page.playContextRequested.connect(self._on_library_play_context)
@@ -289,6 +293,81 @@ class MainWindow(QMainWindow):
 
     def lyrics_offset_ms(self) -> int:
         return self._offset_ms
+
+    # ------------------------------------------------------- aparência
+    def apply_appearance(self, settings: dict, *, persist: bool = True) -> dict:
+        """Aplica e persiste a aparência; letras/menus/acento mudam na hora."""
+        normalized = theme.configure(settings)
+        self._store.set_appearance(normalized)
+        if persist:
+            self._save_now()
+        self._now_page.apply_appearance(normalized)
+        self._sidebar.apply_appearance()
+        self._bar.apply_appearance()
+        from PySide6.QtWidgets import QApplication
+
+        for widget in QApplication.allWidgets():
+            try:
+                widget.update()
+            except RuntimeError:
+                pass
+        return self._store.appearance
+
+    def open_appearance_settings(self) -> None:
+        old_scale = int(self._store.appearance.get("ui_scale", 0) or 0)
+        dialog = AppearanceDialog(self, self._store.appearance)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        normalized = self.apply_appearance(dialog.settings())
+        new_scale = int(normalized.get("ui_scale", 0) or 0)
+        if new_scale != old_scale:
+            self._offer_restart_for_scale()
+
+    def _offer_restart_for_scale(self) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("Reiniciar para aplicar a escala")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText("A escala da interface foi salva.")
+        box.setInformativeText(
+            "Ela será aplicada quando o Love Your Song for reiniciado. Deseja reiniciar agora?"
+        )
+        restart_button = box.addButton("Reiniciar agora", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Depois", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is restart_button:
+            self.restart_application()
+
+    def restart_application(self) -> bool:
+        import sys
+
+        from PySide6.QtCore import QProcess
+        from PySide6.QtWidgets import QApplication
+
+        self._save_now()
+        try:
+            if getattr(sys, "frozen", False):
+                program = sys.executable
+                arguments: list[str] = []
+                working_dir = str(Path(sys.executable).parent)
+            else:
+                program = sys.executable
+                arguments = ["-m", "loveyoursong"]
+                working_dir = str(Path(__file__).resolve().parents[1])
+            result = QProcess.startDetached(program, arguments, working_dir)
+            started = result[0] if isinstance(result, tuple) else bool(result)
+        except Exception:
+            started = False
+        if started:
+            app = QApplication.instance()
+            if app is not None:
+                app.quit()
+        else:
+            QMessageBox.information(
+                self,
+                "Reiniciar o aplicativo",
+                "Feche e abra o Love Your Song novamente para aplicar a escala da interface.",
+            )
+        return bool(started)
 
     # -------------------------------------------------------- inicialização
     def _preload_cached_library(self) -> None:
@@ -2107,6 +2186,10 @@ class MainWindow(QMainWindow):
         shift = bool(mods & Qt.KeyboardModifier.ShiftModifier)
 
         if ctrl and not alt:
+            if key == Qt.Key.Key_Comma:
+                self.open_appearance_settings()
+                event.accept()
+                return
             if key == Qt.Key.Key_O:
                 self.choose_folder()
                 event.accept()

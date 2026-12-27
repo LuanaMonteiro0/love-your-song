@@ -14,6 +14,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from .appearance import DEFAULT_APPEARANCE, sanitize_appearance
 from .library import AUDIO_EXTENSIONS
 from .util import normalize_text
 
@@ -31,6 +32,7 @@ DEFAULTS: dict = {
     "shuffle": False,
     "last_track": "",
     "scan_cache": {},
+    "appearance": dict(DEFAULT_APPEARANCE),
 }
 
 
@@ -108,6 +110,7 @@ class Store:
             self.data["repeat"] = "off"
         if not isinstance(self.data["last_track"], str):
             self.data["last_track"] = ""
+        self.data["appearance"] = sanitize_appearance(self.data.get("appearance"))
 
     def save(self) -> bool:
         self.last_error = ""
@@ -393,6 +396,19 @@ class Store:
 
     def set_scan_cache(self, cache: dict[str, dict]) -> None:
         self.data["scan_cache"] = dict(cache)
+
+    # -- aparência ---------------------------------------------------------
+    @property
+    def appearance(self) -> dict:
+        return copy.deepcopy(self.data["appearance"])
+
+    def set_appearance(self, values: dict | None) -> dict:
+        """Atualiza (parcialmente) a aparência e devolve a configuração normalizada."""
+        merged = self.appearance
+        if isinstance(values, dict):
+            merged.update(values)
+        self.data["appearance"] = sanitize_appearance(merged)
+        return self.appearance
 
     # -- diagnóstico -------------------------------------------------------
     @staticmethod

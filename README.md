@@ -19,6 +19,8 @@ Player de música **local e offline** para ouvir suas próprias músicas com car
 - **Clique para pular:** clique em qualquer verso da letra para ir direto ao instante em que ele aparece.
 - **Capas e clima:** capa embutida no áudio, `cover.jpg` da pasta ou uma arte gerada em degradê; a tela "Tocando agora" usa a capa como fundo ambiente desfocado.
 - **Visual autoral:** janela em azul-noite, texto creme, acento dourado e detalhes menta; botões, sliders, lista e letras desenhados com `QPainter`.
+- **Aparência e acessibilidade:** ajuste a escala geral da interface (com sugestão automática para monitores 4K), a fonte, o tamanho, o espaçamento e as cores do leitor de letras, o tamanho e as cores dos menus e a cor de destaque — com pré-visualização ao vivo em **Configurações** (`Ctrl+,`).
+- **ALAC sem perdas:** além de MP3, FLAC, WAV, OGG, OPUS, M4A, MP4, AAC e WMA, o app lê e toca arquivos ALAC em `.m4a`, `.mp4` e `.alac`.
 
 | Biblioteca | Favoritas |
 | --- | --- |
@@ -79,7 +81,7 @@ Também funciona com `python love_your_song.py` ou dando dois cliques em `inicia
 
 1. Na primeira vez, clique em **Adicionar pasta de músicas** (ou arraste uma pasta para a janela) e escolha onde estão seus arquivos de áudio. Você pode adicionar quantas pastas quiser; tudo que estiver dentro delas entra na biblioteca.
 2. As músicas aparecem com capa, título, artista, álbum, duração e o estado da letra (um selo **LRC** em verde-menta para letras sincronizadas ou um selo discreto para letras sem sincronia).
-3. Use a **busca** no canto superior direito (por título, artista, álbum ou nome do arquivo) e os botões de filtro **Tudo / Favoritas / Com letra / Sem letra**. A barra lateral também navega entre **Tocando agora**, **Biblioteca**, **Álbuns**, **Favoritas**, cada pasta adicionada e suas **playlists**.
+3. Use a **busca** no canto superior direito (por título, artista, álbum ou nome do arquivo) e os botões de filtro **Tudo / Favoritas / Com letra / Sem letra**. A barra lateral também navega entre **Tocando agora**, **Biblioteca**, **Álbuns**, **Favoritas**, cada pasta adicionada e suas **playlists**; no rodapé ficam **Configurações** e a dica de uso.
 4. Clique em uma música para tocar. A faixa em reprodução ganha destaque dourado com um pequeno equalizador animado.
 5. Clique com o **botão direito** em qualquer música para: **Tocar agora**, **Favoritar / Remover das favoritas**, **Adicionar à playlist**, **Associar letra .lrc…**, **Desvincular letra** (quando há vínculo manual), **Abrir local do arquivo** (abre o Explorador com o arquivo selecionado) e **Copiar local do arquivo** (copia o caminho completo).
 6. Para remover uma pasta da biblioteca, clique com o botão direito nela na barra lateral e escolha **Remover pasta da biblioteca**. **Nenhum arquivo do seu computador é apagado** — a pasta só deixa de ser exibida.
@@ -106,10 +108,10 @@ Também funciona com `python love_your_song.py` ou dando dois cliques em `inicia
 
 Depois de rodar o instalador (`instalar.bat`), o Love Your Song fica registrado para o seu usuário do Windows:
 
-- **Arquivo de música:** clique com o botão direito em um `.mp3`, `.flac`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.mp4`, `.aac` ou `.wma` e escolha **Abrir com → Love Your Song** (ou **Abrir com Love Your Song** no menu de contexto). O app abre já tocando a música na tela "Tocando agora". Se o arquivo aberto for uma cópia de uma música que já está na biblioteca (mesmo título, artista e duração, mesmo em outra pasta), o app reconhece como a mesma música: mantém favorita, letra e destaque, e não duplica a entrada na biblioteca.
+- **Arquivo de música:** clique com o botão direito em um `.mp3`, `.flac`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.mp4`, `.alac`, `.aac` ou `.wma` e escolha **Abrir com → Love Your Song** (ou **Abrir com Love Your Song** no menu de contexto). O app abre já tocando a música na tela "Tocando agora". Se o arquivo aberto for uma cópia de uma música que já está na biblioteca (mesmo título, artista e duração, mesmo em outra pasta), o app reconhece como a mesma música: mantém favorita, letra e destaque, e não duplica a entrada na biblioteca.
 - **Músicas da mesma pasta:** o app reconhece automaticamente todos os arquivos de áudio que estão **na mesma pasta** do arquivo aberto e monta a fila com eles, em ordem natural pelos nomes dos arquivos (ex.: `01`, `02`, ..., `10`). Use **anterior/próxima** (ou `Ctrl+←` / `Ctrl+→`) para passear pelas outras músicas da pasta. Letras `.lrc` ao lado de cada áudio e capas da pasta continuam funcionando, mesmo que a pasta não esteja na biblioteca. Subpastas não entram nessa fila, e músicas abertas de fora não são despejadas na lista da biblioteca — mas podem ser adicionadas a playlists pelo botão **Adicionar à playlist** na tela "Tocando agora".
 - **Pasta:** clique com o botão direito em uma pasta e escolha **Abrir com Love Your Song**. Se ela ainda não estiver na biblioteca, é adicionada e passa a aparecer como entrada na barra lateral (**Pastas**), já selecionada; se já estiver, o app só seleciona o atalho existente, sem duplicar.
-- **Aplicativo padrão (opcional):** o app também aparece em **Configurações → Aplicativos → Aplicativos padrão** do Windows e no **Abrir com → Escolher outro aplicativo**, onde é possível marcar **Sempre usar este aplicativo**. Se você registrou o app em uma versão anterior, rode `powershell -ExecutionPolicy Bypass -File scripts\register_associations.ps1` de novo para atualizar o registro (incluindo `.mp4` e o vínculo correto de "Sempre usar"). O instalador não força a troca das associações que você já usa.
+- **Aplicativo padrão (opcional):** o app também aparece em **Configurações → Aplicativos → Aplicativos padrão** do Windows e no **Abrir com → Escolher outro aplicativo**, onde é possível marcar **Sempre usar este aplicativo**. Se você registrou o app em uma versão anterior, rode `powershell -ExecutionPolicy Bypass -File scripts\register_associations.ps1` de novo para atualizar o registro (incluindo `.mp4`, `.alac` e o vínculo correto de "Sempre usar"). O instalador não força a troca das associações que você já usa.
 - **Linha de comando:** funciona com o executável ou com o código-fonte, aceitando arquivos e pastas (inclusive vários caminhos):
 
   ```powershell
@@ -132,6 +134,15 @@ Depois de rodar o instalador (`instalar.bat`), o Love Your Song fica registrado 
 - **Volume** e **mudo** funcionam também durante a pausa e ficam lembrados entre execuções; mexer no volume enquanto está mudo reativa o som.
 - **Arrastar e soltar:** solte pastas (adicione à biblioteca), arquivos de áudio (tocam na hora, mesmo fora da biblioteca) ou um `.lrc` (associa à música atual).
 
+### Aparência e acessibilidade
+
+Clique em **Configurações** na parte de baixo da barra lateral (ou pressione `Ctrl+,`) para abrir a janela **Aparência e acessibilidade**, com três seções e pré-visualização ao vivo:
+
+- **Interface:** escala geral da interface (Automático, 90%, 100%, 110%, 125%, 150%, 175% ou 200%) e cor de destaque (com atalhos em dourado, menta, azul, rosa, lilás, coral ou cor personalizada). No modo **Automático**, o app calcula na inicialização uma escala confortável pela largura útil da tela — por exemplo, 125% para 2560 px lógicos e 200% para 3840 px lógicos (um monitor 4K a 100% do Windows). A escala geral é aplicada ao reiniciar o app; ao aplicar uma escala diferente, o app oferece reiniciar na hora.
+- **Leitor de letras:** fonte (padrão do app ou qualquer fonte instalada), tamanho da letra (70% a 180%), espaçamento entre linhas (70% a 170%), opacidade do fundo do painel e cores para o verso ativo, o destaque de karaokê, o próximo verso, os versos anteriores, os demais versos, a letra sem sincronia e o fundo do painel.
+- **Menus:** tamanho da fonte dos menus (9 px a 22 px) e cores de fundo, texto, fundo em destaque, texto em destaque, borda e separador. O espaçamento dos itens acompanha o tamanho escolhido.
+- **Ao vivo e reversível:** letras, menus e cor de destaque mudam assim que você clica em **Aplicar**, sem reiniciar. **Restaurar padrão** devolve todos os ajustes originais, **Cancelar** descarta as alterações e as cores hexadecimais são validadas no formato `#RRGGBB`.
+
 ### Letras `.lrc`
 
 O Love Your Song aceita letras **sincronizadas** (`[mm:ss.xx]`), **aprimoradas** com tempos por palavra (`<mm:ss.xx>`, para o efeito karaokê) e **sem sincronia** (texto puro, exibido de forma estática e elegante).
@@ -139,7 +150,7 @@ O Love Your Song aceita letras **sincronizadas** (`[mm:ss.xx]`), **aprimoradas**
 - **Automático:** se existir um arquivo com o mesmo nome do áudio ao lado dele (ex.: `Minha Música.flac` + `Minha Música.lrc`), a letra é carregada sozinha. A correspondência ignora maiúsculas/minúsculas.
 - **Manual:** na tela "Tocando agora", clique em **Associar arquivo .lrc** (ou **Associar .lrc** no topo, no botão **Letra LRC** da barra, na lista com o botão direito ou em `Ctrl+L`). O vínculo fica salvo e tem prioridade sobre o arquivo automático.
 - **Desvincular:** no topo do painel de letras, o botão **×** remove o vínculo manual. Se houver um `.lrc` automático ao lado do áudio, ele volta a valer; o arquivo `.lrc` **nunca é apagado**.
-- **Destaque e rolagem:** o verso atual fica em destaque com um foco de luz quente e um traço dourado de progresso; a letra rola suavemente e o próximo verso aparece em destaque parcial. Antes do primeiro verso, um pequeno pulso indica que a música está tocando.
+- **Destaque e rolagem:** o verso atual fica em destaque com um foco de luz quente e um traço dourado de progresso; a letra rola suavemente e o próximo verso aparece em destaque parcial. Antes do primeiro verso, um pequeno pulso indica que a música está tocando. Fonte, tamanho, entrelinhas e cores podem ser personalizados em **Configurações → Leitor de letras**.
 - **Clique para pular:** clique em qualquer verso para buscar o instante em que ele aparece (considerando o ajuste de tempo).
 - **Ajuste de tempo:** use **−** e **+** no topo do painel de letras para adiantar ou atrasar a letra em passos de 100 ms (até 30 s para cada lado). O valor aparece em segundos (ex.: `+0,1 s`) e é salvo por música. O `[offset:N]` do próprio arquivo `.lrc` também é respeitado.
 - **Sem letra:** quando não há `.lrc`, o painel mostra um estado vazio ilustrado com atalhos para associar um arquivo.
@@ -174,11 +185,12 @@ Os atalhos valem quando o foco não está no campo de busca:
 | `Ctrl+O` | Adicionar pasta de músicas |
 | `Ctrl+L` | Associar um arquivo `.lrc` à música atual |
 | `Ctrl+F` | Abrir a biblioteca e focar a busca |
+| `Ctrl+,` | Abrir Aparência e acessibilidade |
 | `Esc` | Sair da busca |
 
 ## Formatos, capas e etiquetas
 
-- **Áudio:** `MP3`, `FLAC`, `WAV`, `OGG`, `OPUS`, `M4A`, `MP4`, `AAC` e `WMA` (incluindo músicas em `.mp4` com áudio AAC, como vídeos musicais baixados). A reprodução usa o QtMultimedia (backend FFmpeg incluído no PySide6); a reprodução real foi verificada com arquivos MP3, FLAC e M4A (o tempo avança e a duração é lida corretamente). Arquivos corrompidos ou incompletos não derrubam o app: um aviso amigável aparece e a biblioteca segue funcionando.
+- **Áudio:** `MP3`, `FLAC`, `WAV`, `ALAC`, `OGG`, `OPUS`, `M4A`, `MP4`, `AAC` e `WMA` (incluindo músicas em `.mp4` com áudio AAC, como vídeos musicais baixados, e ALAC em contêiner MP4/M4A com extensão `.alac`). O ALAC é reconhecido pelo códec do contêiner (e não só pela extensão), com etiquetas, capa, taxa de amostragem e bits lidos como nos demais formatos. A reprodução usa o QtMultimedia (backend FFmpeg incluído no PySide6); a reprodução real foi verificada com arquivos MP3, FLAC, M4A e ALAC (o tempo avança e a duração é lida corretamente). Arquivos corrompidos ou incompletos não derrubam o app: um aviso amigável aparece e a biblioteca segue funcionando.
 - **Etiquetas:** título, artista, álbum, número da faixa, duração, taxa de amostragem, bits e taxa de bits são lidos com `mutagen`. Sem etiquetas, o nome do arquivo é aproveitado (`Artista - Título.mp3`).
 - **Capas:** nesta ordem — arte embutida no arquivo, arquivos `cover`, `folder`, `front`, `album` ou `capa` (`.jpg`, `.jpeg`, `.png` ou `.webp`) na pasta do álbum, ou uma arte gerada em degradê com as iniciais da música. As capas ficam em cache durante a sessão.
 - **Desempenho:** a varredura roda em segundo plano com progresso visível e guarda em cache os dados de cada arquivo (caminho, tamanho e data de modificação); arquivos inalterados não são relidos nas próximas aberturas. O que já está no cache aparece na biblioteca assim que o app abre, enquanto a conferência termina em seguida. A leitura de MP3 ignora quadros ID3 gigantes que não são necessários (como capas em base64), a busca de `.lrc` lista cada pasta uma única vez e arquivos novos têm as etiquetas lidas em paralelo.
@@ -186,14 +198,14 @@ Os atalhos valem quando o foco não está no campo de busca:
 ## Onde ficam os seus dados
 
 - Tudo fica num único JSON local: `%APPDATA%\LoveYourSong\store.json` no Windows (`~/.config/love-your-song/store.json` no Linux).
-- Ele guarda: pastas da biblioteca, playlists e sua ordem de músicas, favoritas, vínculos manuais de letras `.lrc`, ajustes de tempo, volume, repetição/aleatório, última música ouvida e o cache da varredura.
+- Ele guarda: pastas da biblioteca, playlists e sua ordem de músicas, favoritas, vínculos manuais de letras `.lrc`, ajustes de tempo, volume, repetição/aleatório, última música ouvida, preferências de aparência (escala, acento, letras e menus) e o cache da varredura.
 - A gravação é atômica (arquivo temporário + substituição), evitando um `store.json` pela metade em caso de erro.
 - Para testes ou para levar seus dados em outra pasta, defina a variável de ambiente `LOVE_YOUR_SONG_DATA` apontando para uma pasta; o arquivo será gravado lá dentro.
 - **Privacidade:** o app não acessa a rede, não envia telemetria e não modifica nem move seus arquivos de música ou letras.
 
 ## Testes
 
-O projeto tem **87 testes automatizados** (núcleo, biblioteca, agrupamento por álbum, armazenamento, fila, letras `.lrc`, playlists e interface com player simulado):
+O projeto tem **96 testes automatizados** (núcleo, biblioteca incluindo ALAC, agrupamento por álbum, armazenamento, aparência, fila, letras `.lrc`, playlists e interface com player simulado):
 
 ```powershell
 cd love-your-song
@@ -227,10 +239,12 @@ love-your-song/
 │  │  ├─ lrc.py             # leitura de .lrc (simples, sincronizado e aprimorado)
 │  │  ├─ library.py         # etiquetas, capas embutidas/da pasta e varredura
 │  │  ├─ albums.py          # agrupamento das faixas por álbum (pasta ou biblioteca)
+│  │  ├─ appearance.py      # validação da escala, cores e fontes configuráveis
 │  │  ├─ store.py           # preferências, playlists e dados em JSON com gravação atômica
 │  │  └─ queue.py           # fila de reprodução (aleatório e repetição)
 │  └─ ui/                   # interface PySide6
 │     ├─ main_window.py     # orquestração, atalhos, arrastar/soltar, persistência
+│     ├─ appearance_dialog.py # Configurações de aparência com prévia ao vivo
 │     ├─ now_playing.py     # tela "Tocando agora" com capa e letras
 │     ├─ lyrics_view.py     # painel de letras pintado (destaque, rolagem, karaokê)
 │     ├─ library_page.py    # biblioteca (busca, filtros, lista, álbuns da pasta/globais e estados vazios)
@@ -244,7 +258,7 @@ love-your-song/
 │     ├─ widgets.py         # botões, sliders e avisos flutuantes próprios
 │     ├─ icons.py           # ícones SVG desenhados em tempo de execução
 │     ├─ logo.py            # logotipo pintado com QPainter
-│     └─ theme.py           # paleta escura e folha de estilo
+│     └─ theme.py           # paleta, escala e folha de estilo configuráveis
 ├─ tests/                   # testes com pytest (núcleo + interface)
 ├─ scripts/
 │  ├─ make_icon.py          # gera assets/icon.ico e assets/icon.png

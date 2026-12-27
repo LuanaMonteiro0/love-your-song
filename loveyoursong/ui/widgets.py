@@ -111,6 +111,7 @@ class IconButton(QAbstractButton):
         self._color = color
         self._hover_color = hover_color
         self._active_color = active_color
+        self._active_is_default = active_color == theme.ACCENT
         self._hover_bg = hover_bg
         self._active_bg = active_bg
         self._hovered = False
@@ -150,6 +151,7 @@ class IconButton(QAbstractButton):
             self._hover_color = hover_color
         if active_color is not None:
             self._active_color = active_color
+            self._active_is_default = active_color == theme.ACCENT
         self.update()
 
     # -- eventos -----------------------------------------------------------
@@ -185,7 +187,7 @@ class IconButton(QAbstractButton):
             color = theme.FAINT
             alpha = 130
         elif self._active:
-            color = self._active_color
+            color = theme.ACCENT if self._active_is_default else self._active_color
             alpha = 255
         elif hovered or down:
             color = self._hover_color
@@ -256,11 +258,13 @@ class PlayButton(QAbstractButton):
 
         # Sombra quente sob o círculo.
         if enabled:
+            shadow_color = QColor(theme.ACCENT_DEEP)
             for index in range(5):
                 grow = index * 1.5
                 shadow = circle.adjusted(-grow, -grow + 4 + index, grow, grow + 4 + index)
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(255, 150, 60, max(3, 26 - index * 5)))
+                shadow_color.setAlpha(max(3, 26 - index * 5))
+                painter.setBrush(shadow_color)
                 painter.drawEllipse(shadow)
 
         if not enabled:
@@ -277,17 +281,32 @@ class PlayButton(QAbstractButton):
             return
 
         gradient = QLinearGradient(circle.topLeft(), circle.bottomRight())
-        if down:
-            gradient.setColorAt(0.0, QColor("#F3A548"))
-            gradient.setColorAt(1.0, QColor("#E08A38"))
-        elif hovered:
-            gradient.setColorAt(0.0, QColor("#FFD07C"))
-            gradient.setColorAt(0.55, QColor("#FFBC60"))
-            gradient.setColorAt(1.0, QColor("#FF8B5C"))
+        if theme.ACCENT == "#FFB454":
+            if down:
+                gradient.setColorAt(0.0, QColor("#F3A548"))
+                gradient.setColorAt(1.0, QColor("#E08A38"))
+            elif hovered:
+                gradient.setColorAt(0.0, QColor("#FFD07C"))
+                gradient.setColorAt(0.55, QColor("#FFBC60"))
+                gradient.setColorAt(1.0, QColor("#FF8B5C"))
+            else:
+                gradient.setColorAt(0.0, QColor("#FFC56A"))
+                gradient.setColorAt(0.55, QColor("#FFAE4A"))
+                gradient.setColorAt(1.0, QColor("#FF8758"))
         else:
-            gradient.setColorAt(0.0, QColor("#FFC56A"))
-            gradient.setColorAt(0.55, QColor("#FFAE4A"))
-            gradient.setColorAt(1.0, QColor("#FF8758"))
+            accent = QColor(theme.ACCENT)
+            if down:
+                pressed = QColor(theme.ACCENT_PRESSED)
+                gradient.setColorAt(0.0, pressed)
+                gradient.setColorAt(1.0, pressed.darker(112))
+            elif hovered:
+                gradient.setColorAt(0.0, accent.lighter(113))
+                gradient.setColorAt(0.55, QColor(theme.ACCENT_HOVER))
+                gradient.setColorAt(1.0, QColor(theme.ACCENT_DEEP))
+            else:
+                gradient.setColorAt(0.0, accent.lighter(108))
+                gradient.setColorAt(0.55, accent)
+                gradient.setColorAt(1.0, QColor(theme.ACCENT_DEEP))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(gradient)
         painter.drawEllipse(circle)
@@ -309,7 +328,7 @@ class PlayButton(QAbstractButton):
 
         icon_name = "pause" if self._playing else "play"
         icon_size = 21
-        pixmap = icons.pixmap(icon_name, "#1B1305", icon_size)
+        pixmap = icons.pixmap(icon_name, theme.ACCENT_INK, icon_size)
         shift = 0.0 if self._playing else 1.5
         target = QRectF(
             circle.center().x() - icon_size / 2 + shift,

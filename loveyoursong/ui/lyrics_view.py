@@ -159,6 +159,16 @@ class LyricsView(QWidget):
         self._follow_timer.stop()
         self._scroll_to_target(animated=True)
 
+    def refresh_appearance(self) -> None:
+        """Recalcula fonte, entrelinhas e cores sem perder a posição da letra."""
+        self._layer = None
+        self._rebuild_layout(force=True)
+        if self._synced and not self._manual:
+            self._scroll = self._target_scroll()
+        else:
+            self._scroll = self._clamp_scroll(self._scroll)
+        self.update()
+
     # -- cálculo de estado -------------------------------------------------
     def _lookup_position(self) -> int:
         return max(0, self._position_ms + self._offset_ms)
@@ -199,7 +209,9 @@ class LyricsView(QWidget):
     def _rebuild_layout(self, *, force: bool = False) -> None:
         width = max(1, self.width())
         height = max(1, self.height())
-        font_size = self._pick_font_size(width)
+        appearance = theme.appearance()
+        size_percent = max(50, int(appearance.get("lyrics_size", 100)))
+        font_size = max(12.0, self._pick_font_size(width) * size_percent / 100.0)
         if not force and width == self._layout_width and height == self._layout_height and font_size == self._font_size:
             return
         self._layout_width = width
@@ -213,7 +225,8 @@ class LyricsView(QWidget):
         self._ascent = metrics.ascent()
         space_width = max(4.0, metrics.horizontalAdvance(" "))
         self._row_gap = max(4.0, font_size * 0.24)
-        self._line_gap = max(18.0, font_size * 0.98)
+        spacing_percent = max(50, int(appearance.get("lyrics_line_spacing", 100)))
+        self._line_gap = max(14.0, font_size * 0.98 * spacing_percent / 100.0)
 
         lines: list[_LineLayout] = []
         if self._lyrics is not None and self._lyrics.lines:
@@ -468,20 +481,25 @@ class LyricsView(QWidget):
 
     def _text_alpha(self, index: int) -> tuple[QColor, int]:
         """Cor base e opacidade para versos que não são o atual."""
+        appearance = theme.appearance()
+        plain = QColor(appearance["lyrics_plain_color"])
+        past = QColor(appearance["lyrics_past_color"])
+        next_color = QColor(appearance["lyrics_next_color"])
+        other = QColor(appearance["lyrics_other_color"])
         if not self._synced:
-            return QColor(232, 238, 248), 226
+            return plain, 226
         if self._active >= 0:
             if index < self._active:
                 distance = self._active - index
-                return QColor(168, 183, 208), 92 if distance == 1 else 58
+                return past, 92 if distance == 1 else 58
             distance = index - self._active
             if distance == 1:
-                return QColor(216, 225, 240), 176
+                return next_color, 176
             if distance == 2:
-                return QColor(216, 225, 240), 142
-            return QColor(206, 216, 234), 116
+                return next_color, 142
+            return other, 116
         # Antes do primeiro verso: o primeiro já se destaca de leve.
-        return (QColor(222, 230, 244), 186) if index == 0 else (QColor(206, 216, 234), 132)
+        return (next_color, 186) if index == 0 else (other, 132)
 
     def _paint_line(
         self,
@@ -497,12 +515,16 @@ class LyricsView(QWidget):
         rows_top = screen_top
         center_x = view_width / 2.0
 
+        appearance = theme.appearance()
+
         # Holofote quente atrás do verso atual.
         if is_active:
             halo_w = min(view_width - 24.0, layout.width + 64.0)
             halo_rect = QRectF(center_x - halo_w / 2.0, rows_top - 10.0, halo_w, self._line_height + 20.0)
+            halo = QColor(theme.ACCENT)
+            halo.setAlpha(15)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(255, 178, 82, 15))
+            painter.setBrush(halo)
             painter.drawRoundedRect(halo_rect, 22.0, 22.0)
 
         if is_active:
@@ -510,10 +532,10 @@ class LyricsView(QWidget):
         elif is_active is False:
             base, alpha = self._text_alpha(layout.index)
             if is_hovered:
-                base = QColor(255, 244, 226)
+                base = QColor(appearance["lyrics_active_color"])
                 alpha = 236
             base.setAlpha(alpha)
-            painter.setFont(self._paint_font if not is_active else self._layout_font)
+            painter.setFont(self._paint_font)
             painter.setPen(base)
             for row_index, row in enumerate(layout.rows):
                 baseline = rows_top + row_index * (self._line_height + self._row_gap) + self._ascent
@@ -558,10 +580,23 @@ class LyricsView(QWidget):
         lookup: int,
     ) -> None:
         painter.setFont(self._layout_font)
+        appearance = theme.appearance()
         if line.has_word_timing and line.words:
-            # Letra karaokê: texto de base claro e preenchimento dourado da esquerda
+            # Letra karaokê: texto de base claro e preenchimento colorido da esquerda
             # para a direita, acompanhando o tempo de cada palavra.
-            base = QColor(255, 246, 230, 112)
+            base = QColor(appearance["lyrics_active_color"])
+            base.setAlpha(112)
+            highlight = QColor(appearance["lyrics_highlight_color"])
+            if highlight.name().upper() == "#FFBB62":
+                gradient_start, gradient_mid, gradient_end = (
+                    QColor("#FFD989"),
+                    QColor("#FFBB62"),
+                    QColor("#FF9F52"),
+                )
+            else:
+                gradient_start = highlight.lighter(112)
+                gradient_mid = highlight
+                gradient_end = highlight.darker(112)
             line_end = self._lyrics.line_end_ms(layout.index, self._duration_ms) if self._lyrics else None
             if line_end is None:
                 line_end = (line.start_ms or 0) + 6000
@@ -597,12 +632,12 @@ class LyricsView(QWidget):
                     boundary = row_left + row.width + 1.0
                 if boundary > row_left + 0.5:
                     gradient = QLinearGradient(row_left, 0, row_left + max(1.0, row.width), 0)
-                    gradient.setColorAt(0.0, QColor("#FFD989"))
-                    gradient.setColorAt(0.55, QColor("#FFBB62"))
-                    gradient.setColorAt(1.0, QColor("#FF9F52"))
+                    gradient.setColorAt(0.0, gradient_start)
+                    gradient.setColorAt(0.55, gradient_mid)
+                    gradient.setColorAt(1.0, gradient_end)
                     self._paint_row(painter, row, center_x, baseline, gradient=gradient, clip_right=boundary)
         else:
-            painter.setPen(QColor("#FFF8EA"))
+            painter.setPen(QColor(appearance["lyrics_active_color"]))
             for row_index, row in enumerate(layout.rows):
                 baseline = rows_top + row_index * (self._line_height + self._row_gap) + self._ascent
                 self._paint_row(painter, row, center_x, baseline)
