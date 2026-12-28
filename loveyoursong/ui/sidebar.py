@@ -211,6 +211,8 @@ class Sidebar(QWidget):
     playlistRenameRequested = Signal(str)
     playlistDeleteRequested = Signal(str)
     settingsRequested = Signal()
+    exportBackupRequested = Signal()
+    importBackupRequested = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -266,6 +268,8 @@ class Sidebar(QWidget):
             ("library", "Biblioteca", "library"),
             ("albums", "Álbuns", "disc"),
             ("favorites", "Favoritas", "heart"),
+            ("recents", "Recentes", "history"),
+            ("most_played", "Mais tocadas", "flame"),
         ):
             button = SidebarNavButton(key, text, icon_name, self)
             button.clicked.connect(lambda checked=False, k=key: self._on_nav_clicked(k))
@@ -348,14 +352,33 @@ class Sidebar(QWidget):
         self._folders_scroll.setWidget(self._folders_host)
         layout.addWidget(self._folders_scroll, 1)
 
-        # -- acesso rápido às configurações de aparência --------------------
+        # -- acesso rápido às configurações e backup -----------------------
+        settings_row = QHBoxLayout()
+        settings_row.setContentsMargins(0, 0, 0, 0)
+        settings_row.setSpacing(2)
         self._settings_button = _SideItem(
             "Configurações", "settings", parent=self, height=36, icon_size=16, font_size=12.0
         )
         self._settings_button.setCheckable(False)
         self._settings_button.setToolTip("Aparência, letras e menus (Ctrl+,)")
         self._settings_button.clicked.connect(self.settingsRequested.emit)
-        layout.addWidget(self._settings_button)
+        settings_row.addWidget(self._settings_button, 1)
+
+        self._export_backup_button = IconButton(
+            self, "download", size=30, icon_size=15, color=theme.MUTED,
+            tooltip="Exportar backup (JSON)",
+        )
+        self._export_backup_button.clicked.connect(self.exportBackupRequested.emit)
+        settings_row.addWidget(self._export_backup_button)
+
+        self._import_backup_button = IconButton(
+            self, "upload", size=30, icon_size=15, color=theme.MUTED,
+            tooltip="Importar backup (JSON)",
+        )
+        self._import_backup_button.clicked.connect(self.importBackupRequested.emit)
+        settings_row.addWidget(self._import_backup_button)
+
+        layout.addLayout(settings_row)
         layout.addSpacing(8)
 
         # -- dica + versão --------------------------------------------------
@@ -443,11 +466,18 @@ class Sidebar(QWidget):
         return self._active_nav
 
     def set_counts(
-        self, library_count: int, favorites_count: int, album_count: int = 0
+        self,
+        library_count: int,
+        favorites_count: int,
+        album_count: int = 0,
+        recents_count: int = 0,
+        most_played_count: int = 0,
     ) -> None:
         self._nav_buttons["library"].set_count(str(library_count) if library_count else "")
         self._nav_buttons["albums"].set_count(str(album_count) if album_count else "")
         self._nav_buttons["favorites"].set_count(str(favorites_count) if favorites_count else "")
+        self._nav_buttons["recents"].set_count(str(recents_count) if recents_count else "")
+        self._nav_buttons["most_played"].set_count(str(most_played_count) if most_played_count else "")
 
     def set_folders(self, folders: list[tuple[str, int]]) -> None:
         self._folders = list(folders)

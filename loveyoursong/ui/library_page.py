@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 from ..core.albums import AlbumGroup, group_tracks_by_album
 from ..core.appearance import is_valid_hex_color
 from ..core.library import Track
+from ..core.sorting import DEFAULT_SORT_MODE, SORT_MODES, normalize_sort_mode, sort_tracks
 from ..core.store import normalize_key
 from ..core.util import format_time, format_total_time, natural_key, normalize_text
 from . import icons, theme
@@ -137,6 +138,8 @@ class TrackDelegate(QStyledItemDelegate):
         super().__init__(parent)
         self.provider = provider
         self.favorites: set[str] = set()
+        self.selected_keys: set[str] = set()
+        self.selection_mode = False
         self.lrc_states: dict[str, str] = {}
         self.tag_labels: dict[str, list[str]] = {}
         self.tag_items: dict[str, list[tuple[str, str]]] = {}
@@ -166,9 +169,15 @@ class TrackDelegate(QStyledItemDelegate):
         is_playing_row = bool(self.playing_key) and key == self.playing_key
         is_hovered = index.row() == self.hover_row
         is_favorite = key in self.favorites
+        is_selected = self.selection_mode and key in self.selected_keys
 
         card = QRectF(row.left() + 5, row.top() + 4, width - 10, height - 8)
-        if is_playing_row:
+        if is_selected:
+            accent = QColor(theme.ACCENT)
+            painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 140), 1.4))
+            painter.setBrush(QColor(accent.red(), accent.green(), accent.blue(), 38))
+            painter.drawRoundedRect(card, 14, 14)
+        elif is_playing_row:
             gradient = QLinearGradient(card.left(), 0, card.right(), 0)
             gradient.setColorAt(0.0, QColor(255, 180, 84, 30))
             gradient.setColorAt(0.55, QColor(255, 180, 84, 11))
@@ -710,7 +719,11 @@ class LibraryPage(QWidget):
     addFolderRequested = Signal()
     filterChanged = Signal(str)
     tagFilterChanged = Signal(str)
+    sortModeChanged = Signal(str)
     folderCleared = Signal()
+    bulkFavoriteRequested = Signal(list)
+    bulkPlayNextRequested = Signal(list)
+    bulkAddToPlaylistRequested = Signal(list, QPoint)
 
     def __init__(self, provider: CoverProvider, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -723,6 +736,12 @@ class LibraryPage(QWidget):
         self._track_tags: dict[str, set[str]] = {}
         self._tag_filter = ""
         self._mode = "all"
+        self._collection_mode = "library"  # "library" | "recents" | "most_played"
+        self._sort_mode = DEFAULT_SORT_MODE
+        self._recent_keys: list[str] = []
+        self._play_counts: dict[str, int] = {}
+        self._selection_mode = False
+        self._selected_keys: set[str] = set()
         self._folder: str | None = None
         self._search_text = ""
         self._active_key = ""
@@ -827,12 +846,85 @@ class LibraryPage(QWidget):
         self._tag_combo.setVisible(False)
         self._tag_combo.currentIndexChanged.connect(self._on_tag_combo_changed)
         chips.addWidget(self._tag_combo)
+        self._sort_combo = _TagFilterCombo(content)
+        self._sort_combo.setObjectName("sortModeCombo")
+        self._sort_combo.setFixedHeight(32)
+        self._sort_combo.setMinimumWidth(164)
+        self._sort_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._sort_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._sort_combo.setToolTip("Ordenar músicas")
+        for key, label in SORT_MODES:
+            self._sort_combo.addItem(icons.icon("sort", theme.MUTED, 12), label, key)
+        self._sort_combo.currentIndexChanged.connect(self._on_sort_combo_changed)
+        chips.addWidget(self._sort_combo)
+
+        self._select_button = QPushButton("  Selecionar", content)
+        self._select_button.setProperty("variant", "chip")
+        self._select_button.setCheckable(True)
+        self._select_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._select_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._select_button.setFixedHeight(32)
+        self._select_button.setIcon(icons.icon("check-square", theme.MUTED, 13))
+        self._select_button.setToolTip("Selecionar várias músicas de uma vez")
+        self._select_button.clicked.connect(lambda: self.set_selection_mode(not self._selection_mode))
+        chips.addWidget(self._select_button)
+
         self._filter_hint = QLabel("", content)
         self._filter_hint.setFont(theme.fonts().ui_font(11, 500))
         self._filter_hint.setStyleSheet(f"color: {theme.FAINT};")
         chips.addWidget(self._filter_hint)
         chips.addStretch(1)
         layout.addLayout(chips)
+
+        # Barra de ações da seleção múltipla
+        self._selection_bar = QFrame(content)
+        self._selection_bar.setObjectName("selectionBar")
+        self._selection_bar.setStyleSheet(
+            f"QFrame#selectionBar {{ background-color: {theme.accent_rgba(0.12)};"
+            f" border: 1px solid {theme.accent_rgba(0.35)}; border-radius: 12px; }}"
+        )
+        sel_layout = QHBoxLayout(self._selection_bar)
+        sel_layout.setContentsMargins(12, 6, 12, 6)
+        sel_layout.setSpacing(8)
+        self._selection_label = QLabel("0 selecionadas", self._selection_bar)
+        self._selection_label.setFont(theme.fonts().ui_font(12, 700))
+        self._selection_label.setStyleSheet(f"color: {theme.ACCENT_HOVER};")
+        sel_layout.addWidget(self._selection_label)
+        sel_layout.addStretch(1)
+
+        sel_fav = QPushButton("  Favoritar", self._selection_bar)
+        sel_fav.setProperty("variant", "soft")
+        sel_fav.setIcon(icons.icon("heart", theme.TEXT_SOFT, 13))
+        sel_fav.setCursor(Qt.CursorShape.PointingHandCursor)
+        sel_fav.setFixedHeight(30)
+        sel_fav.clicked.connect(self._on_bulk_favorite)
+        sel_layout.addWidget(sel_fav)
+
+        sel_next = QPushButton("  Tocar em seguida", self._selection_bar)
+        sel_next.setProperty("variant", "soft")
+        sel_next.setIcon(icons.icon("queue", theme.TEXT_SOFT, 13))
+        sel_next.setCursor(Qt.CursorShape.PointingHandCursor)
+        sel_next.setFixedHeight(30)
+        sel_next.clicked.connect(self._on_bulk_play_next)
+        sel_layout.addWidget(sel_next)
+
+        self._sel_pl_btn = QPushButton("  Adicionar à playlist", self._selection_bar)
+        self._sel_pl_btn.setProperty("variant", "soft")
+        self._sel_pl_btn.setIcon(icons.icon("playlist", theme.TEXT_SOFT, 13))
+        self._sel_pl_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._sel_pl_btn.setFixedHeight(30)
+        self._sel_pl_btn.clicked.connect(self._on_bulk_playlist)
+        sel_layout.addWidget(self._sel_pl_btn)
+
+        sel_cancel = QPushButton("Cancelar", self._selection_bar)
+        sel_cancel.setProperty("variant", "location")
+        sel_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        sel_cancel.setFixedHeight(30)
+        sel_cancel.clicked.connect(lambda: self.set_selection_mode(False))
+        sel_layout.addWidget(sel_cancel)
+        self._selection_bar.setVisible(False)
+        layout.addWidget(self._selection_bar)
+        self._style_sort_combo()
 
         # Barra da pasta: chip da pasta + alternância Faixas / Álbuns.
         self._folder_bar = QWidget(content)
@@ -1104,6 +1196,108 @@ class LibraryPage(QWidget):
         self._apply_filters()
         self.tagFilterChanged.emit(value)
 
+    def _style_sort_combo(self) -> None:
+        self._sort_combo.set_arrow_color(theme.MUTED)
+        self._sort_combo.setStyleSheet(
+            f"QComboBox#sortModeCombo {{"
+            f" background-color: {theme.FIELD}; border: 1px solid {theme.BORDER}; color: {theme.MUTED};"
+            f" border-radius: 16px; padding: 0px 26px 0px 12px;"
+            f" font-size: 12px; font-weight: 600; min-height: 30px; max-height: 30px; }}"
+            f"QComboBox#sortModeCombo:hover {{ color: {theme.TEXT}; border-color: {theme.BORDER_STRONG}; }}"
+            f"QComboBox#sortModeCombo::drop-down {{"
+            f" subcontrol-origin: padding; subcontrol-position: center right;"
+            f" width: 24px; border: none; background: transparent; }}"
+            f"QComboBox#sortModeCombo::down-arrow {{ image: none; width: 0px; height: 0px; border: none; }}"
+            f"QComboBox#sortModeCombo QAbstractItemView {{"
+            f" background-color: {theme.SURFACE}; border: 1px solid {theme.BORDER_STRONG};"
+            f" border-radius: 10px; color: {theme.TEXT_SOFT}; padding: 4px; outline: none;"
+            f" selection-background-color: {theme.SURFACE_HOVER}; selection-color: {theme.TEXT}; }}"
+        )
+
+    def _on_sort_combo_changed(self, _index: int) -> None:
+        value = normalize_sort_mode(str(self._sort_combo.currentData() or DEFAULT_SORT_MODE))
+        if value == self._sort_mode:
+            return
+        self._sort_mode = value
+        self._apply_filters()
+        self.sortModeChanged.emit(value)
+
+    def set_sort_mode(self, mode: str) -> None:
+        normalized = normalize_sort_mode(mode)
+        self._sort_mode = normalized
+        idx = self._sort_combo.findData(normalized)
+        self._sort_combo.blockSignals(True)
+        self._sort_combo.setCurrentIndex(max(0, idx))
+        self._sort_combo.blockSignals(False)
+        self._apply_filters()
+
+    def current_sort_mode(self) -> str:
+        return self._sort_mode
+
+    def set_collection_mode(self, mode: str) -> None:
+        if mode not in ("library", "recents", "most_played"):
+            mode = "library"
+        self._collection_mode = mode
+        if mode != "library":
+            self._folder = None
+            self._global_albums = False
+            self._view_mode = "tracks"
+            self._open_album_key = ""
+            self._folder_chip.setVisible(False)
+            self._view_toggle.setVisible(False)
+            self._folder_bar.setVisible(False)
+        self._sort_combo.setVisible(mode == "library")
+        self._apply_filters()
+
+    def current_collection_mode(self) -> str:
+        return self._collection_mode
+
+    def set_history(self, recent_keys: list[str], play_counts: dict[str, int]) -> None:
+        self._recent_keys = list(recent_keys)
+        self._play_counts = dict(play_counts)
+        if self._collection_mode != "library":
+            self._apply_filters(keep_scroll=True)
+
+    def set_selection_mode(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        self._selection_mode = enabled
+        self._delegate.selection_mode = enabled
+        self._select_button.setChecked(enabled)
+        if not enabled:
+            self._selected_keys.clear()
+            self._delegate.selected_keys.clear()
+        self._update_selection_bar()
+        self._list.refresh()
+
+    def _update_selection_bar(self) -> None:
+        count = len(self._selected_keys)
+        self._selection_bar.setVisible(self._selection_mode)
+        noun = "selecionada" if count == 1 else "selecionadas"
+        self._selection_label.setText(f"{count} {noun}")
+
+    def _selected_paths(self) -> list[str]:
+        return [t.path for t in self._visible if normalize_key(t.path) in self._selected_keys]
+
+    def _on_bulk_favorite(self) -> None:
+        paths = self._selected_paths()
+        if paths:
+            self.bulkFavoriteRequested.emit(paths)
+        self.set_selection_mode(False)
+
+    def _on_bulk_play_next(self) -> None:
+        paths = self._selected_paths()
+        if paths:
+            self.bulkPlayNextRequested.emit(paths)
+        self.set_selection_mode(False)
+
+    def _on_bulk_playlist(self) -> None:
+        paths = self._selected_paths()
+        if not paths:
+            return
+        pos = self._sel_pl_btn.mapToGlobal(QPoint(0, self._sel_pl_btn.height() + 4))
+        self.bulkAddToPlaylistRequested.emit(paths, pos)
+        self.set_selection_mode(False)
+
     def set_favorite_keys(self, keys: set[str]) -> None:
         self._favorites = set(keys)
         self._delegate.favorites = set(keys)
@@ -1365,7 +1559,25 @@ class LibraryPage(QWidget):
     def _apply_filters(self, *, keep_scroll: bool = False) -> None:
         scroll_value = self._list.verticalScrollBar().value() if keep_scroll else 0
         grid_scroll = self._album_grid.verticalScrollBar().value() if keep_scroll else 0
-        visible = [track for track in self._all_tracks if self._track_matches(track)]
+        if self._collection_mode == "recents":
+            by_key = {normalize_key(t.path): t for t in self._all_tracks}
+            ordered = [by_key[k] for k in self._recent_keys if k in by_key]
+            visible = [track for track in ordered if self._track_matches(track)]
+        elif self._collection_mode == "most_played":
+            played = [
+                t for t in self._all_tracks
+                if self._play_counts.get(normalize_key(t.path), 0) > 0 and self._track_matches(t)
+            ]
+            played.sort(
+                key=lambda t: (
+                    -self._play_counts.get(normalize_key(t.path), 0),
+                    natural_key(t.title or t.stem),
+                )
+            )
+            visible = played
+        else:
+            filtered = [track for track in self._all_tracks if self._track_matches(track)]
+            visible = sort_tracks(filtered, self._sort_mode)
         self._visible = visible
         self._model.set_tracks(visible)
         self._delegate.hover_row = -1
@@ -1418,7 +1630,12 @@ class LibraryPage(QWidget):
             "without": "Sem letra",
         }
         album_mode = self._album_mode_active()
-        self._title.setText("Álbuns" if album_mode else titles.get(self._mode, "Biblioteca"))
+        if self._collection_mode == "recents":
+            self._title.setText("Recentes")
+        elif self._collection_mode == "most_played":
+            self._title.setText("Mais tocadas")
+        else:
+            self._title.setText("Álbuns" if album_mode else titles.get(self._mode, "Biblioteca"))
         if self._loading:
             self._subtitle.setText(self._scan_progress_text())
             if total == 0:
@@ -1464,8 +1681,19 @@ class LibraryPage(QWidget):
     # -- eventos da lista --------------------------------------------------
     def _on_play_requested(self, row: int) -> None:
         track = self._model.track(row)
-        if track is not None:
-            self.playRequested.emit(track.path)
+        if track is None:
+            return
+        if self._selection_mode:
+            key = normalize_key(track.path)
+            if key in self._selected_keys:
+                self._selected_keys.remove(key)
+            else:
+                self._selected_keys.add(key)
+            self._delegate.selected_keys = set(self._selected_keys)
+            self._update_selection_bar()
+            self._list.refresh()
+            return
+        self.playRequested.emit(track.path)
 
     def _on_favorite_requested(self, row: int) -> None:
         track = self._model.track(row)
