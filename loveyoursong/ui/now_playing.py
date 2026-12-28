@@ -318,6 +318,7 @@ class NowPlayingPage(QWidget):
         self._duration_ms = 0
         self._offset_ms = 0
         self._tag_names: list[str] = []
+        self._tag_items: list[tuple[str, str]] = []
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -383,7 +384,7 @@ class NowPlayingPage(QWidget):
         self._tags_button.setProperty("variant", "soft")
         self._tags_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._tags_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._tags_button.setFixedHeight(28)
+        self._tags_button.setFixedHeight(36)
         self._tags_button.setIcon(icons.icon("tag", theme.TEXT_SOFT, 13))
         self._tags_button.setToolTip("Associar ou remover tags desta música")
         self._tags_button.clicked.connect(self._emit_tags_menu)
@@ -561,8 +562,22 @@ class NowPlayingPage(QWidget):
     def tag_names(self) -> list[str]:
         return list(self._tag_names)
 
-    def set_tags(self, names: list[str]) -> None:
-        self._tag_names = [str(name) for name in names if str(name).strip()]
+    def set_tags(self, items: list) -> None:
+        normalized: list[tuple[str, str]] = []
+        for item in items:
+            if isinstance(item, dict):
+                name = str(item.get("name", "") or "").strip()
+                color = str(item.get("color", "") or "").strip().upper()
+            elif isinstance(item, (tuple, list)) and len(item) >= 2:
+                name = str(item[0] or "").strip()
+                color = str(item[1] or "").strip().upper()
+            else:
+                name = str(item or "").strip()
+                color = ""
+            if name:
+                normalized.append((name, color))
+        self._tag_items = normalized
+        self._tag_names = [name for name, _color in normalized]
         self._rebuild_tag_pills()
 
     def _rebuild_tag_pills(self) -> None:
@@ -573,18 +588,20 @@ class NowPlayingPage(QWidget):
                 widget.hide()
                 widget.setParent(None)
                 widget.deleteLater()
-        if not self._tag_names:
+        if not self._tag_items:
             self._tags_row.setVisible(False)
             self._tags_button.setToolTip("Associar ou remover tags desta música")
             return
         max_shown = 3
-        visible = self._tag_names[:max_shown]
-        overflow = len(self._tag_names) - len(visible)
-        bg = theme.accent_rgba(0.14)
-        border = theme.accent_rgba(0.40)
-        fg = theme.ACCENT_HOVER
+        visible = self._tag_items[:max_shown]
+        overflow = len(self._tag_items) - len(visible)
         full_tip = "Tags: " + ", ".join(self._tag_names)
-        for name in visible:
+        for name, custom_color in visible:
+            base_hex = custom_color or theme.ACCENT
+            base = QColor(base_hex)
+            bg = theme.hex_to_rgba(base_hex, 0.14)
+            border = theme.hex_to_rgba(base_hex, 0.42)
+            fg = base.lighter(118).name().upper() if custom_color else theme.ACCENT_HOVER
             pill = QLabel(name, self._tags_row)
             pill.setFont(theme.fonts().ui_font(10, 600))
             pill.setToolTip(full_tip)
@@ -594,6 +611,9 @@ class NowPlayingPage(QWidget):
             )
             self._tags_layout.addWidget(pill)
         if overflow > 0:
+            bg = theme.accent_rgba(0.14)
+            border = theme.accent_rgba(0.40)
+            fg = theme.ACCENT_HOVER
             more = QLabel(f"+{overflow}", self._tags_row)
             more.setFont(theme.fonts().ui_font(10, 600))
             more.setToolTip(full_tip)

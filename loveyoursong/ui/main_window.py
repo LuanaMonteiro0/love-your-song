@@ -342,17 +342,21 @@ class MainWindow(QMainWindow):
             self._offer_restart_for_scale()
 
     # ------------------------------------------------------------------ tags
-    def _track_tag_names(self, path: str | Path) -> list[str]:
+    def _track_tag_items(self, path: str | Path) -> list[tuple[str, str]]:
         tag_ids = set(self._store.tags_for(path))
         if not tag_ids:
             return []
-        return [item["name"] for item in self._store.tags if item["id"] in tag_ids]
+        return [
+            (item["name"], item.get("color", ""))
+            for item in self._store.tags
+            if item["id"] in tag_ids
+        ]
 
     def _refresh_now_playing_tags(self) -> None:
         if self._current_track is None:
             self._now_page.set_tags([])
             return
-        self._now_page.set_tags(self._track_tag_names(self._current_track.path))
+        self._now_page.set_tags(self._track_tag_items(self._current_track.path))
 
     def _refresh_library_tags(self) -> None:
         self._library_page.set_tags(self._store.tags)
@@ -364,13 +368,20 @@ class MainWindow(QMainWindow):
         self._store.save()
         self._refresh_library_tags()
 
-    def create_tag(self, name: str) -> dict | None:
-        tag = self._store.create_tag(name)
+    def create_tag(self, name: str, color: str = "") -> dict | None:
+        tag = self._store.create_tag(name, color=color)
         if tag is None:
             return None
         self._store.save()
         self._refresh_library_tags()
         return tag
+
+    def set_tag_color(self, tag_id: str, color: str) -> bool:
+        if not self._store.set_tag_color(tag_id, color):
+            return False
+        self._store.save()
+        self._refresh_library_tags()
+        return True
 
     def delete_tag(self, tag_id: str) -> bool:
         if not self._store.delete_tag(tag_id):
@@ -1422,7 +1433,10 @@ class MainWindow(QMainWindow):
             empty_action.setEnabled(False)
         else:
             for tag in tags:
-                action = menu.addAction(tag["name"])
+                action = menu.addAction(
+                    icons.icon("tag", tag.get("color") or theme.ACCENT, 13),
+                    tag["name"],
+                )
                 action.setCheckable(True)
                 action.setChecked(self._store.has_tag(track.path, tag["id"]))
                 actions[f"toggle_tag:{tag['id']}"] = action
@@ -1764,7 +1778,7 @@ class MainWindow(QMainWindow):
         favorite = self._store.is_favorite(track.path)
 
         self._now_page.set_track(track)
-        self._now_page.set_tags(self._track_tag_names(track.path))
+        self._now_page.set_tags(self._track_tag_items(track.path))
         self._now_page.set_position(0)
         self._now_page.set_duration(self._duration_ms)
         self._now_page.set_favorite(favorite)
