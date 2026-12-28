@@ -45,12 +45,13 @@ def parse_open_paths(args: Iterable[str]) -> list[str]:
     return paths
 
 
-def _windows_logical_width() -> float | None:
-    """Largura útil aproximada do monitor principal, em pixels lógicos."""
+def _windows_logical_work_area() -> tuple[float, float] | None:
+    """Área útil do monitor principal (sem barra de tarefas), em px lógicos."""
     if sys.platform != "win32":
         return None
     try:
         import ctypes
+        from ctypes import wintypes
 
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(2)  # por monitor
@@ -60,8 +61,18 @@ def _windows_logical_width() -> float | None:
             except Exception:
                 pass
         user32 = ctypes.windll.user32
-        physical_width = int(user32.GetSystemMetrics(0))
-        if physical_width <= 0:
+        rect = wintypes.RECT()
+        try:
+            ok = user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0)  # SPI_GETWORKAREA
+        except Exception:
+            ok = 0
+        if ok and rect.right > rect.left and rect.bottom > rect.top:
+            physical_width = int(rect.right - rect.left)
+            physical_height = int(rect.bottom - rect.top)
+        else:
+            physical_width = int(user32.GetSystemMetrics(0))
+            physical_height = int(user32.GetSystemMetrics(1))
+        if physical_width <= 0 or physical_height <= 0:
             return None
         try:
             dpi = int(user32.GetDpiForSystem())
@@ -73,13 +84,20 @@ def _windows_logical_width() -> float | None:
                 user32.ReleaseDC(0, hdc)
             except Exception:
                 pass
-        return physical_width * 96.0 / max(1, dpi)
+        scale = 96.0 / max(1, dpi)
+        return physical_width * scale, physical_height * scale
     except Exception:
         return None
 
 
+def _windows_logical_width() -> float | None:
+    """Largura útil aproximada do monitor principal, em pixels lógicos."""
+    area = _windows_logical_work_area()
+    return area[0] if area is not None else None
+
+
 def resolve_startup_ui_scale(appearance: dict, logical_width: float | None = None) -> int:
-    """Resolve a escala efetiva (percentual) antes de criar o QApplication."""
+    """Resolve a escala desejada (percentual) antes de criar o QApplication."""
     from .core.appearance import sanitize_appearance, suggest_ui_scale
 
     data = sanitize_appearance(appearance)
@@ -93,9 +111,20 @@ def resolve_startup_ui_scale(appearance: dict, logical_width: float | None = Non
     return int(suggest_ui_scale(logical_width))
 
 
-def configure_startup_scale(appearance: dict, logical_width: float | None = None) -> int:
+def configure_startup_scale(
+    appearance: dict,
+    logical_width: float | None = None,
+    logical_height: float | None = None,
+) -> int:
     """Grava ``QT_SCALE_FACTOR`` antes do Qt nascer (a escala exige reiniciar)."""
-    scale = resolve_startup_ui_scale(appearance, logical_width)
+    from .core.appearance import fit_ui_scale_to_screen
+
+    if logical_width is None:
+        area = _windows_logical_work_area()
+        if area is not None:
+            logical_width, logical_height = area
+    desired = resolve_startup_ui_scale(appearance, logical_width)
+    scale = fit_ui_scale_to_screen(desired, logical_width, logical_height)
     if scale == 100:
         os.environ.pop("QT_SCALE_FACTOR", None)
     else:
@@ -130,15 +159,9 @@ def create_app(argv: list[str] | None = None, appearance: dict | None = None):
 
 
 def _center_on_screen(window) -> None:
-    from PySide6.QtGui import QGuiApplication
+    from .ui.window_fit import center_window_on_screen
 
-    screen = window.screen() or QGuiApplication.primaryScreen()
-    if screen is None:
-        return
-    available = screen.availableGeometry()
-    frame = window.frameGeometry()
-    frame.moveCenter(available.center())
-    window.move(frame.topLeft())
+    center_window_on_screen(window)
 
 
 def _send_open_request(paths: list[str]) -> bool:

@@ -15,6 +15,7 @@ from loveyoursong.app import configure_startup_scale, create_app, resolve_startu
 from loveyoursong.core.appearance import (
     DEFAULT_APPEARANCE,
     INT_RANGES,
+    fit_ui_scale_to_screen,
     sanitize_appearance,
     suggest_ui_scale,
     ui_scale_factor,
@@ -233,6 +234,41 @@ def test_startup_scale_resolution_and_environment(monkeypatch) -> None:
     assert "QT_SCALE_FACTOR" not in os.environ
     assert configure_startup_scale({"ui_scale": 0}, logical_width=3840) == 200
     assert os.environ["QT_SCALE_FACTOR"] == "2"
+
+    # Em um monitor 1920x1032 (área útil), escalas muito altas são limitadas
+    # para que a janela principal mínima caiba inteira dentro da tela.
+    assert fit_ui_scale_to_screen(200, 1920, 1032) == 150
+    assert fit_ui_scale_to_screen(175, 1920, 1032) == 150
+    assert fit_ui_scale_to_screen(150, 1920, 1032) == 150
+    assert fit_ui_scale_to_screen(125, 1920, 1032) == 125
+    assert fit_ui_scale_to_screen(90, 1920, 1032) == 90
+    assert fit_ui_scale_to_screen(200, 3840, 2112) == 200
+    assert configure_startup_scale({"ui_scale": 200}, logical_width=1920, logical_height=1032) == 150
+    assert os.environ["QT_SCALE_FACTOR"] == "1.5"
+
+
+def test_window_fit_and_dialog_scale_hint(qapp) -> None:
+    from loveyoursong.ui.window_fit import center_window_on_screen
+
+    theme.configure(DEFAULT_APPEARANCE, qapp)
+    dialog = AppearanceDialog(None, DEFAULT_APPEARANCE)
+    dialog._work_area = (1920.0, 1032.0)
+    dialog._suggested_scale = suggest_ui_scale(1920.0)
+    dialog.show()
+    center_window_on_screen(dialog)
+    qapp.processEvents()
+    try:
+        screen = dialog.screen() or qapp.primaryScreen()
+        avail = screen.availableGeometry()
+        assert dialog.frameGeometry().width() <= avail.width()
+        assert dialog.frameGeometry().height() <= avail.height()
+
+        dialog._scale_combo.setCurrentIndex(dialog._scale_combo.findData(200))
+        assert "limitado a 150%" in dialog._scale_hint.text()
+        dialog._scale_combo.setCurrentIndex(dialog._scale_combo.findData(125))
+        assert "limitado" not in dialog._scale_hint.text()
+    finally:
+        dialog.close()
 
 
 # ------------------------------------------------------------------ tema

@@ -27,6 +27,7 @@ from ..core.util import format_total_time, normalize_text
 from . import icons, theme
 from .cover import CoverProvider
 from .library_page import ColumnHeader, TrackDelegate, TrackListModel, TrackListView
+from .window_fit import fitted_size
 from .widgets import ElidedLabel, IconButton
 
 
@@ -49,6 +50,7 @@ class PlaylistEmptyState(QWidget):
         badge_layout = QVBoxLayout(badge)
         badge_layout.setContentsMargins(0, 0, 0, 0)
         icon_label = QLabel(badge)
+        self._icon_label = icon_label
         icon_label.setPixmap(icons.pixmap("playlist", theme.ACCENT, 38))
         icon_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         badge_layout.addWidget(icon_label)
@@ -82,6 +84,11 @@ class PlaylistEmptyState(QWidget):
         self._button.clicked.connect(self.addTracksRequested.emit)
         layout.addWidget(self._button, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(3)
+
+    def apply_appearance(self) -> None:
+        self._icon_label.setPixmap(icons.pixmap("playlist", theme.ACCENT, 38))
+        self._button.setIcon(icons.icon("plus", theme.ACCENT_INK, 16))
+        self.update()
 
     def set_state(self, *, has_playlist: bool, stored_count: int) -> None:
         if not has_playlist:
@@ -318,6 +325,12 @@ class PlaylistPage(QWidget):
     def scroll_to_top(self) -> None:
         self._list.scrollToTop()
 
+    def apply_appearance(self) -> None:
+        self._play_all_button.setIcon(icons.icon("play", theme.ACCENT_INK, 14))
+        self._empty.apply_appearance()
+        self._list.refresh()
+        self.update()
+
     # -- busca / filtros ---------------------------------------------------
     def _on_search_changed(self, text: str) -> None:
         self._search_text = text
@@ -531,7 +544,7 @@ class PlaylistPickerDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Adicionar músicas")
         self.setModal(True)
-        self.resize(620, 660)
+        self.resize(fitted_size(self, 620, 660, min_width=360, min_height=340))
         self._tracks = list(tracks)
 
         layout = QVBoxLayout(self)

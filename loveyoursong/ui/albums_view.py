@@ -517,6 +517,11 @@ class AlbumDetailView(QWidget):
     def refresh(self) -> None:
         self._list.refresh()
 
+    def apply_appearance(self) -> None:
+        self._play_button.setIcon(icons.icon("play", theme.ACCENT_INK, 14))
+        self._list.refresh()
+        self.update()
+
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         self._sync_header_width()

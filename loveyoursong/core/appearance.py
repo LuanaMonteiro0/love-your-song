@@ -17,6 +17,11 @@ _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 UI_SCALE_CHOICES: tuple[int, ...] = (0, 90, 100, 110, 125, 150, 175, 200)
 _EXPLICIT_SCALES: tuple[int, ...] = UI_SCALE_CHOICES[1:]
 
+# Tamanho lógico mínimo em que a janela principal continua utilizável. A escala
+# escolhida só é aplicada se esse mínimo (mais a moldura nativa) couber na tela.
+MIN_LAYOUT_WIDTH = 1152
+MIN_LAYOUT_HEIGHT = 560
+
 DEFAULT_APPEARANCE: dict[str, Any] = {
     "ui_scale": 0,
     "accent": "#FFB454",
@@ -146,3 +151,38 @@ def suggest_ui_scale(logical_width: float) -> int:
     if factor <= 1.05:
         return 100
     return min(_EXPLICIT_SCALES, key=lambda choice: (abs(choice / 100.0 - factor), choice))
+
+
+def fit_ui_scale_to_screen(
+    scale: object,
+    logical_width: float | None,
+    logical_height: float | None = None,
+) -> int:
+    """Limita a escala pedida para que a janela mínima caiba na área útil.
+
+    ``logical_width``/``logical_height`` são a área útil do monitor em pixels
+    lógicos do sistema, antes da escala escolhida no aplicativo. Em uma tela
+    1920x1080, por exemplo, 200% deixaria só 960x540 lógicos e a janela
+    mínima não caberia; nesse caso o aplicativo usa a maior opção que cabe
+    (150%), mantendo todo o conteúdo dentro do monitor.
+    """
+    normalized = _nearest_ui_scale(scale) or 100
+    try:
+        width = float(logical_width) if logical_width is not None else 0.0
+    except (TypeError, ValueError):
+        width = 0.0
+    if width <= 0:
+        return normalized
+    max_factor = (width - 16.0) / float(MIN_LAYOUT_WIDTH)
+    try:
+        height = float(logical_height) if logical_height is not None else 0.0
+    except (TypeError, ValueError):
+        height = 0.0
+    if height > 0:
+        # Reserva ~40 px lógicos para a barra de título/moldura nativa.
+        max_factor = min(max_factor, height / float(MIN_LAYOUT_HEIGHT + 40))
+    fitting = [choice for choice in _EXPLICIT_SCALES if choice / 100.0 <= max_factor + 1e-9]
+    if not fitting:
+        return min(normalized, _EXPLICIT_SCALES[0])
+    largest = max(fitting)
+    return normalized if normalized <= largest else largest

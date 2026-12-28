@@ -584,6 +584,10 @@ class LibraryEmptyState(QWidget):
         layout.addWidget(self._hint)
         layout.addStretch(3)
 
+    def apply_appearance(self) -> None:
+        self._button.setIcon(icons.icon("folder-plus", theme.ACCENT_INK, 16))
+        self.update()
+
     @staticmethod
     def _loading_text(done: int = 0, total: int = 0) -> str:
         if total > 0:
@@ -988,6 +992,15 @@ class LibraryPage(QWidget):
     def focus_search(self) -> None:
         self._search.setFocus()
         self._search.selectAll()
+
+    def apply_appearance(self) -> None:
+        self._add_button.setIcon(icons.icon("folder-plus", theme.ACCENT_INK, 15))
+        self._empty.apply_appearance()
+        self._album_detail.apply_appearance()
+        self._sync_view_toggle()
+        self._list.refresh()
+        self._album_grid.update()
+        self.update()
 
     def _scan_progress_text(self) -> str:
         if self._scan_total > 0:

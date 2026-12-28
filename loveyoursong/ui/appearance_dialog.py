@@ -39,11 +39,13 @@ from ..core.appearance import (
     ACCENT_PRESETS,
     DEFAULT_APPEARANCE,
     UI_SCALE_CHOICES,
+    fit_ui_scale_to_screen,
     is_valid_hex_color,
     sanitize_appearance,
     suggest_ui_scale,
 )
 from . import theme
+from .window_fit import center_window_on_screen, fitted_size
 
 
 def _label(text: str, *, size: float = 11.5, weight: int = 500, color: str | None = None) -> QLabel:
@@ -430,14 +432,15 @@ class AppearanceDialog(QDialog):
         self.setObjectName("appearanceDialog")
         self.setWindowTitle("Aparência e acessibilidade")
         self.setModal(True)
-        self.resize(1040, 720)
-        self.setMinimumSize(900, 620)
+        self.setMinimumSize(720, 480)
+        self.resize(fitted_size(self, 1040, 720, min_width=720, min_height=480))
         self._loading = False
         self._current = sanitize_appearance(settings if settings is not None else theme.appearance())
         self._result = copy.deepcopy(self._current)
         self._color_fields: dict[str, ColorField] = {}
         self._sliders: dict[str, LabeledSlider] = {}
 
+        self._work_area = self._system_work_area()
         self._suggested_scale = suggest_ui_scale(self._logical_screen_width())
 
         root = QVBoxLayout(self)
@@ -556,7 +559,15 @@ class AppearanceDialog(QDialog):
         scroll.setWidget(content)
         return scroll
 
-    def _logical_screen_width(self) -> float:
+    def _system_work_area(self) -> tuple[float, float] | None:
+        try:
+            from ..app import _windows_logical_work_area
+
+            area = _windows_logical_work_area()
+            if area is not None:
+                return area
+        except Exception:
+            pass
         screen = self.screen()
         if screen is None:
             try:
@@ -566,11 +577,36 @@ class AppearanceDialog(QDialog):
             except Exception:
                 screen = None
         if screen is None:
-            return 0.0
+            return None
         try:
-            return float(screen.geometry().width())
+            avail = screen.availableGeometry()
+            return float(avail.width()), float(avail.height())
         except Exception:
-            return 0.0
+            return None
+
+    def _logical_screen_width(self) -> float:
+        if self._work_area is not None:
+            return self._work_area[0]
+        return 0.0
+
+    def _update_scale_hint(self) -> None:
+        if not hasattr(self, "_scale_hint"):
+            return
+        detected = int(round(self._logical_screen_width()))
+        if self._work_area is not None:
+            avail_w, avail_h = self._work_area
+        else:
+            avail_w, avail_h = None, None
+        selected = int(self._current.get("ui_scale", 0) or 0)
+        desired = selected if selected > 0 else self._suggested_scale
+        effective = fit_ui_scale_to_screen(desired, avail_w, avail_h)
+        if detected > 0:
+            base = f"Monitor detectado: {detected} px lógicos · sugestão para esta tela: {self._suggested_scale}%."
+        else:
+            base = "Dica: em monitores 4K, experimente 150% ou 200%."
+        if selected > 0 and effective < selected:
+            base += f" Nesta tela, {selected}% é limitado a {effective}% para a janela caber inteira."
+        self._scale_hint.setText(base)
 
     def _build_interface_page(self) -> QScrollArea:
         content = QWidget(self)
@@ -601,13 +637,9 @@ class AppearanceDialog(QDialog):
                 color=theme.MUTED,
             )
         )
-        detected = int(round(self._logical_screen_width()))
-        detection_text = (
-            f"Monitor detectado: {detected} px lógicos · sugestão para esta tela: {self._suggested_scale}%."
-            if detected > 0
-            else "Dica: em monitores 4K, experimente 150% ou 200%."
-        )
-        card_layout.addWidget(_label(detection_text, size=10.5, color=theme.FAINT))
+        self._scale_hint = _label("", size=10.5, color=theme.FAINT)
+        card_layout.addWidget(self._scale_hint)
+        self._update_scale_hint()
         layout.addWidget(card)
 
         accent_card, accent_layout = _card(content)
@@ -816,6 +848,7 @@ class AppearanceDialog(QDialog):
             for key, field in self._color_fields.items():
                 field.set_color(data[key], emit=False)
             self._preview.set_settings(self._current)
+            self._update_scale_hint()
         finally:
             self._loading = False
 
@@ -849,6 +882,7 @@ class AppearanceDialog(QDialog):
             return
         value = self._scale_combo.currentData()
         self._current["ui_scale"] = int(value) if value is not None else 0
+        self._update_scale_hint()
         self._refresh_preview()
 
     def _on_lyrics_font_changed(self, _index: int) -> None:
@@ -884,4 +918,5 @@ class AppearanceDialog(QDialog):
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
+        center_window_on_screen(self)
         theme.apply_dark_title_bar(self)

@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.albums import group_tracks_by_album
-from ..core.appearance import sanitize_appearance
+from ..core.appearance import MIN_LAYOUT_HEIGHT, MIN_LAYOUT_WIDTH, sanitize_appearance
 from ..core.library import Track, find_same_music, is_supported_audio, read_track
 from ..core.lrc import Lyrics, find_sidecar_lrc, load_lyrics, looks_like_lrc
 from ..core.queue import PlayQueue
@@ -32,6 +32,7 @@ from ..core.util import natural_key
 from . import icons, theme
 from .appearance_dialog import AppearanceDialog
 from .audio import AudioPlayer
+from .window_fit import fitted_size
 from .cover import CoverProvider
 from .library_page import LibraryPage
 from .logo import make_app_icon
@@ -102,8 +103,15 @@ class MainWindow(QMainWindow):
         # -- janela ---------------------------------------------------------
         self.setWindowTitle("Love Your Song")
         self.setWindowIcon(make_app_icon())
-        self.resize(1320, 860)
-        self.setMinimumSize(1060, 700)
+        self.setMinimumSize(MIN_LAYOUT_WIDTH, MIN_LAYOUT_HEIGHT)
+        initial_size = fitted_size(
+            self,
+            1320,
+            860,
+            min_width=MIN_LAYOUT_WIDTH,
+            min_height=MIN_LAYOUT_HEIGHT,
+        )
+        self.resize(initial_size)
         self.setAcceptDrops(True)
 
         root = QWidget(self)
@@ -302,6 +310,8 @@ class MainWindow(QMainWindow):
         if persist:
             self._save_now()
         self._now_page.apply_appearance(normalized)
+        self._library_page.apply_appearance()
+        self._playlist_page.apply_appearance()
         self._sidebar.apply_appearance()
         self._bar.apply_appearance()
         from PySide6.QtWidgets import QApplication
@@ -340,21 +350,40 @@ class MainWindow(QMainWindow):
     def restart_application(self) -> bool:
         import sys
 
-        from PySide6.QtCore import QProcess
         from PySide6.QtWidgets import QApplication
 
         self._save_now()
         try:
+            env = dict(os.environ)
+            # Limpa variáveis do PyInstaller e da escala antiga para o novo
+            # processo não herdar o diretório temporário _MEI... do processo pai.
+            for key in list(env):
+                if key == "_MEIPASS2" or key.startswith("_PYI_") or key == "QT_SCALE_FACTOR":
+                    env.pop(key, None)
             if getattr(sys, "frozen", False):
-                program = sys.executable
-                arguments: list[str] = []
+                env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+                command = [sys.executable]
                 working_dir = str(Path(sys.executable).parent)
             else:
-                program = sys.executable
-                arguments = ["-m", "loveyoursong"]
+                command = [sys.executable, "-m", "loveyoursong"]
                 working_dir = str(Path(__file__).resolve().parents[1])
-            result = QProcess.startDetached(program, arguments, working_dir)
-            started = result[0] if isinstance(result, tuple) else bool(result)
+            creationflags = 0
+            if sys.platform == "win32":
+                creationflags = (
+                    getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                    | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+                )
+            subprocess.Popen(
+                command,
+                cwd=working_dir,
+                env=env,
+                close_fds=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+            started = True
         except Exception:
             started = False
         if started:

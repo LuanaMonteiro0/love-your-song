@@ -31,11 +31,26 @@ class CoverArt(QWidget):
         super().__init__(parent)
         self._provider = provider
         self._pixmap = None
-        self._cover_size = size - 16
+        self._track: Track | None = None
+        self._requested_size = int(size)
+        self._cover_size = int(size) - 16
         self.setFixedSize(size, size)
 
     def set_track(self, track: Track | None) -> None:
+        self._track = track
         self._pixmap = self._provider.cover(track, self._cover_size) if track is not None else None
+        self.update()
+
+    def set_size(self, size: int) -> None:
+        """Redimensiona a capa para caber em janelas mais baixas."""
+        size = max(140, min(320, int(size)))
+        if size == self._requested_size:
+            return
+        self._requested_size = size
+        self._cover_size = size - 16
+        self.setFixedSize(size, size)
+        if self._track is not None:
+            self._pixmap = self._provider.cover(self._track, self._cover_size)
         self.update()
 
     def paintEvent(self, event) -> None:  # noqa: N802
@@ -135,10 +150,11 @@ class LyricsArt(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         center = QPointF(66, 62)
 
+        accent = QColor(theme.ACCENT)
         glow = QRadialGradient(center, 62)
-        glow.setColorAt(0.0, QColor(255, 180, 84, 44))
-        glow.setColorAt(0.65, QColor(255, 180, 84, 12))
-        glow.setColorAt(1.0, QColor(255, 180, 84, 0))
+        glow.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 44))
+        glow.setColorAt(0.65, QColor(accent.red(), accent.green(), accent.blue(), 12))
+        glow.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(glow)
         painter.drawEllipse(center, 62, 62)
@@ -173,11 +189,11 @@ class LyricsArt(QWidget):
         painter.setBrush(QColor(0, 0, 0, 60))
         painter.drawEllipse(QPointF(badge_center.x(), badge_center.y() + 3), 20, 20)
         gradient = QLinearGradient(badge_center.x() - 18, badge_center.y() - 18, badge_center.x() + 18, badge_center.y() + 18)
-        gradient.setColorAt(0.0, QColor("#FFC56A"))
-        gradient.setColorAt(1.0, QColor("#FF8B5C"))
+        gradient.setColorAt(0.0, QColor(theme.ACCENT_HOVER))
+        gradient.setColorAt(1.0, QColor(theme.ACCENT_DEEP))
         painter.setBrush(gradient)
         painter.drawEllipse(badge_center, 18, 18)
-        note = icons.pixmap("music", "#1B1305", 19)
+        note = icons.pixmap("music", theme.ACCENT_INK, 19)
         painter.drawPixmap(QRectF(badge_center.x() - 9.5, badge_center.y() - 9.5, 19, 19), note, QRectF(note.rect()))
 
         # Brilho de vidro no selo.
@@ -201,6 +217,7 @@ class EmptyLyrics(QWidget):
         layout.addSpacing(12)
         title = QLabel("Essa música ainda não tem letra", self)
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setWordWrap(True)
         title.setFont(theme.fonts().display_font(20, 700))
         title.setStyleSheet(f"color: {theme.TEXT};")
         layout.addWidget(title)
@@ -210,19 +227,24 @@ class EmptyLyrics(QWidget):
             self,
         )
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        subtitle.setWordWrap(True)
         subtitle.setFont(theme.fonts().ui_font(12.5, 400))
         subtitle.setStyleSheet(f"color: {theme.MUTED}; line-height: 150%;")
         layout.addWidget(subtitle)
         layout.addSpacing(16)
-        button = QPushButton("  Associar arquivo .lrc", self)
-        button.setProperty("variant", "primary")
-        button.setIcon(icons.icon("link", theme.ACCENT_INK, 15))
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        button.setFixedHeight(38)
-        button.clicked.connect(self.associateRequested.emit)
-        layout.addWidget(button, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._button = QPushButton("  Associar arquivo .lrc", self)
+        self._button.setProperty("variant", "primary")
+        self._button.setIcon(icons.icon("link", theme.ACCENT_INK, 15))
+        self._button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._button.setFixedHeight(38)
+        self._button.clicked.connect(self.associateRequested.emit)
+        layout.addWidget(self._button, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(2)
+
+    def apply_appearance(self) -> None:
+        self._button.setIcon(icons.icon("link", theme.ACCENT_INK, 15))
+        self.update()
 
 
 class EmptyTrackPage(QWidget):
@@ -248,26 +270,32 @@ class EmptyTrackPage(QWidget):
 
         title = QLabel("Nada tocando ainda", self)
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setWordWrap(True)
         title.setFont(theme.fonts().display_font(26, 700))
         title.setStyleSheet(f"color: {theme.TEXT};")
         layout.addWidget(title)
 
         subtitle = QLabel("Escolha uma música na biblioteca para começar.\nA letra aparece aqui, verso por verso.", self)
         subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        subtitle.setWordWrap(True)
         subtitle.setFont(theme.fonts().ui_font(13, 400))
         subtitle.setStyleSheet(f"color: {theme.MUTED};")
         layout.addWidget(subtitle)
         layout.addSpacing(18)
 
-        button = QPushButton("  Abrir biblioteca", self)
-        button.setProperty("variant", "primary")
-        button.setIcon(icons.icon("library", theme.ACCENT_INK, 16))
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        button.setFixedHeight(40)
-        button.clicked.connect(self.openLibraryRequested.emit)
-        layout.addWidget(button, 0, Qt.AlignmentFlag.AlignHCenter)
+        self._button = QPushButton("  Abrir biblioteca", self)
+        self._button.setProperty("variant", "primary")
+        self._button.setIcon(icons.icon("library", theme.ACCENT_INK, 16))
+        self._button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._button.setFixedHeight(40)
+        self._button.clicked.connect(self.openLibraryRequested.emit)
+        layout.addWidget(self._button, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(3)
+
+    def apply_appearance(self) -> None:
+        self._button.setIcon(icons.icon("library", theme.ACCENT_INK, 16))
+        self.update()
 
 
 class NowPlayingPage(QWidget):
@@ -312,6 +340,7 @@ class NowPlayingPage(QWidget):
         # -- coluna esquerda: capa + informações ---------------------------
         left = QWidget(content)
         left.setFixedWidth(320)
+        self._left = left
         left_layout = QVBoxLayout(left)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(0)
@@ -492,6 +521,8 @@ class NowPlayingPage(QWidget):
             " border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 24px; }"
         )
         self._artist_label.set_color(theme.ACCENT_HOVER)
+        self._empty_track.apply_appearance()
+        self._empty_lyrics.apply_appearance()
         self._offset_control.set_offset(self._offset_ms)
         self._lyrics_view.refresh_appearance()
         self.update()
@@ -545,6 +576,27 @@ class NowPlayingPage(QWidget):
         self._fav_button.setIcon(icons.icon("heart", theme.TEXT_SOFT, 15))
         self._fav_button.blockSignals(False)
         self._stack.setCurrentWidget(self._content)
+        self._fit_cover()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._fit_cover()
+
+    def _fit_cover(self) -> None:
+        """Encolhe a capa em janelas baixas para não espremer os textos e botões."""
+        if not hasattr(self, "_cover") or not hasattr(self, "_left"):
+            return
+        content_height = self._content.height()
+        if content_height < 200:
+            content_height = self.height()
+        if content_height < 200:
+            self._cover.set_size(320)
+            return
+        margins = self._content.layout().contentsMargins()
+        available = content_height - margins.top() - margins.bottom()
+        non_cover = max(0, self._left.minimumSizeHint().height() - self._cover.height())
+        target = max(140, min(320, available - non_cover))
+        self._cover.set_size(target)
 
     def set_favorite(self, favorite: bool) -> None:
         self._fav_button.blockSignals(True)
@@ -628,9 +680,10 @@ class NowPlayingPage(QWidget):
             vertical.setColorAt(1.0, QColor(6, 10, 19, 220))
             painter.fillRect(rect, vertical)
 
-            # Brilho quente discreto no canto superior direito.
+            # Brilho discreto do acento no canto superior direito.
+            accent = QColor(theme.ACCENT)
             warm = QRadialGradient(QPointF(width * 0.86, height * 0.04), width * 0.55)
-            warm.setColorAt(0.0, QColor(255, 170, 80, 30))
-            warm.setColorAt(1.0, QColor(255, 170, 80, 0))
+            warm.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 30))
+            warm.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
             painter.fillRect(rect, warm)
         painter.end()

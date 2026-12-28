@@ -120,13 +120,20 @@ def make_generated_cover(track: Track, size: int) -> QPixmap:
     painter.setBrush(QColor(255, 255, 255, 40))
     painter.drawEllipse(center, pixel * 0.024, pixel * 0.024)
 
-    # Iniciais grandes, em tipografia com serifa.
+    # Iniciais grandes, em tipografia com serifa, ajustadas para nunca vazar da capa.
     initials = _initials(track.title, track.artist)
-    font = theme.fonts().lyric_font(pixel * 0.50, 700)
-    painter.setFont(font)
+    font_size = pixel * 0.50
+    font = theme.fonts().lyric_font(font_size, 700)
     metrics = QFontMetricsF(font)
+    max_width = pixel * 0.80
     text_width = metrics.horizontalAdvance(initials)
-    x = pixel * 0.10
+    if text_width > max_width and text_width > 0:
+        font_size *= max_width / text_width
+        font = theme.fonts().lyric_font(font_size, 700)
+        metrics = QFontMetricsF(font)
+        text_width = metrics.horizontalAdvance(initials)
+    painter.setFont(font)
+    x = max(pixel * 0.08, min(pixel * 0.10, (pixel - text_width) / 2.0))
     baseline = pixel * 0.80
     painter.setPen(QColor(0, 0, 0, 70))
     painter.drawText(QPointF(x + pixel * 0.012, baseline + pixel * 0.016), initials)

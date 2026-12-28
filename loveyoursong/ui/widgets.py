@@ -100,7 +100,7 @@ class IconButton(QAbstractButton):
         icon_size: int = 20,
         color: str = theme.MUTED,
         hover_color: str = theme.TEXT,
-        active_color: str = theme.ACCENT,
+        active_color: str | None = None,
         hover_bg: bool = True,
         active_bg: bool = False,
         tooltip: str = "",
@@ -110,8 +110,8 @@ class IconButton(QAbstractButton):
         self._icon_size = icon_size
         self._color = color
         self._hover_color = hover_color
-        self._active_color = active_color
-        self._active_is_default = active_color == theme.ACCENT
+        self._active_color = theme.ACCENT if active_color is None else active_color
+        self._active_is_default = active_color is None or active_color == theme.ACCENT
         self._hover_bg = hover_bg
         self._active_bg = active_bg
         self._hovered = False
