@@ -202,9 +202,53 @@ def _derive_accent(accent_hex: str) -> None:
     ACCENT_INK = "#1B1305" if luminance >= 140 else "#FFFFFF"
 
 
+def _shift_color(hex_value: str, light_factor: int = 112, dark_factor: int = 112) -> str:
+    """Aclara cores escuras e escurece cores muito claras para manter contraste."""
+    base = QColor(hex_value)
+    luminance = 0.299 * base.red() + 0.587 * base.green() + 0.114 * base.blue()
+    if luminance < 180:
+        return base.lighter(light_factor).name().upper()
+    return base.darker(dark_factor).name().upper()
+
+
+def _derive_palette(settings: dict) -> None:
+    global BG, BG_DEEP, SIDEBAR, SURFACE, SURFACE_SOFT, SURFACE_HOVER, FIELD
+    global BORDER, BORDER_STRONG, TEXT, TEXT_SOFT, MUTED, FAINT, MINT, MINT_SOFT, DANGER
+    BG = normalize_color(settings.get("app_bg"), DEFAULT_APPEARANCE["app_bg"])
+    if BG == "#090E19":
+        BG_DEEP = "#060A12"
+    else:
+        BG_DEEP = QColor(BG).darker(125).name().upper()
+    SIDEBAR = normalize_color(settings.get("app_sidebar_bg"), DEFAULT_APPEARANCE["app_sidebar_bg"])
+    SURFACE = normalize_color(settings.get("app_surface"), DEFAULT_APPEARANCE["app_surface"])
+    if SURFACE == "#111A2B":
+        SURFACE_SOFT = "#0F1828"
+        SURFACE_HOVER = "#17243C"
+    else:
+        SURFACE_SOFT = QColor(SURFACE).darker(110).name().upper()
+        SURFACE_HOVER = _shift_color(SURFACE, light_factor=122, dark_factor=108)
+    FIELD = normalize_color(settings.get("app_field_bg"), DEFAULT_APPEARANCE["app_field_bg"])
+    BORDER = normalize_color(settings.get("app_border"), DEFAULT_APPEARANCE["app_border"])
+    if BORDER == "#1F2E46":
+        BORDER_STRONG = "#2E4262"
+    else:
+        BORDER_STRONG = _shift_color(BORDER, light_factor=128, dark_factor=118)
+    TEXT = normalize_color(settings.get("app_text"), DEFAULT_APPEARANCE["app_text"])
+    TEXT_SOFT = normalize_color(settings.get("app_text_soft"), DEFAULT_APPEARANCE["app_text_soft"])
+    MUTED = normalize_color(settings.get("app_muted"), DEFAULT_APPEARANCE["app_muted"])
+    FAINT = normalize_color(settings.get("app_faint"), DEFAULT_APPEARANCE["app_faint"])
+    MINT = normalize_color(settings.get("app_mint"), DEFAULT_APPEARANCE["app_mint"])
+    if MINT == "#5AD8B5":
+        MINT_SOFT = "#8FE8CE"
+    else:
+        MINT_SOFT = QColor(MINT).lighter(118).name().upper()
+    DANGER = normalize_color(settings.get("app_danger"), DEFAULT_APPEARANCE["app_danger"])
+
+
 def _set_config_state(settings: dict | None) -> dict:
     global _APPEARANCE
     _APPEARANCE = sanitize_appearance(settings)
+    _derive_palette(_APPEARANCE)
     _derive_accent(_APPEARANCE["accent"])
     return _APPEARANCE
 
@@ -237,7 +281,7 @@ def _dark_palette() -> QPalette:
     palette.setColor(QPalette.ColorRole.Text, QColor(TEXT))
     palette.setColor(QPalette.ColorRole.Button, QColor(SURFACE))
     palette.setColor(QPalette.ColorRole.ButtonText, QColor(TEXT))
-    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor("#1B2940"))
+    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(SURFACE_HOVER))
     palette.setColor(QPalette.ColorRole.ToolTipText, QColor(TEXT))
     palette.setColor(QPalette.ColorRole.PlaceholderText, QColor(FAINT))
     palette.setColor(QPalette.ColorRole.Highlight, QColor(ACCENT))
@@ -283,6 +327,26 @@ def build_stylesheet(f: FontSet, settings: dict | None = None) -> str:
     menu_radius = max(4, round(menu_font * 0.42))
     menu_sep_margin = max(3, round(menu_font * 0.42))
     menu_sep_side = max(4, round(menu_font * 0.55))
+    soft_bg = SURFACE_HOVER
+    soft_hover = _shift_color(SURFACE_HOVER, light_factor=118, dark_factor=110)
+    soft_pressed = SURFACE_SOFT
+    border_hover = _shift_color(BORDER_STRONG, light_factor=122, dark_factor=118)
+    location_bg = hex_to_rgba(BG, 0.55)
+    mint_soft_bg = hex_to_rgba(MINT, 0.16)
+    mint_soft_border = hex_to_rgba(MINT, 0.55)
+    mint_hover_bg = hex_to_rgba(MINT, 0.24)
+    mint_hover_border = hex_to_rgba(MINT, 0.70)
+    mint_btn_bg = hex_to_rgba(MINT, 0.12)
+    mint_btn_border = hex_to_rgba(MINT, 0.42)
+    mint_btn_hover_bg = hex_to_rgba(MINT, 0.20)
+    mint_btn_hover_border = hex_to_rgba(MINT, 0.62)
+    danger_bg = hex_to_rgba(DANGER, 0.12)
+    danger_border = hex_to_rgba(DANGER, 0.35)
+    danger_hover_bg = hex_to_rgba(DANGER, 0.20)
+    danger_hover_border = hex_to_rgba(DANGER, 0.50)
+    slider_groove = BORDER
+    scroll_handle = BORDER_STRONG
+    scroll_handle_hover = border_hover
     return f"""
 /* ---------- Base ---------- */
 QMainWindow, QDialog {{
@@ -330,8 +394,8 @@ QPushButton[variant="primary"]:pressed {{
     border: 1px solid {ACCENT_PRESSED};
 }}
 QPushButton[variant="soft"] {{
-    background-color: #182640;
-    border: 1px solid #2A3E5E;
+    background-color: {soft_bg};
+    border: 1px solid {BORDER_STRONG};
     color: {TEXT_SOFT};
     border-radius: 11px;
     padding: 8px 14px;
@@ -339,16 +403,16 @@ QPushButton[variant="soft"] {{
     font-weight: 600;
 }}
 QPushButton[variant="soft"]:hover {{
-    background-color: #1E2F4E;
-    border: 1px solid #3B537C;
+    background-color: {soft_hover};
+    border: 1px solid {border_hover};
     color: {TEXT};
 }}
 QPushButton[variant="soft"]:pressed {{
-    background-color: #131F35;
-    border: 1px solid #2A3E5E;
+    background-color: {soft_pressed};
+    border: 1px solid {BORDER_STRONG};
 }}
 QPushButton[variant="location"] {{
-    background-color: rgba(8, 14, 26, 0.55);
+    background-color: {location_bg};
     border: 1px solid rgba(255, 255, 255, 0.08);
     color: {MUTED};
     border-radius: 10px;
@@ -357,13 +421,13 @@ QPushButton[variant="location"] {{
     font-weight: 600;
 }}
 QPushButton[variant="location"]:hover {{
-    background-color: #182640;
-    border: 1px solid #2A3E5E;
+    background-color: {soft_bg};
+    border: 1px solid {BORDER_STRONG};
     color: {TEXT};
 }}
 QPushButton[variant="location"]:pressed {{
-    background-color: #131F35;
-    border: 1px solid #2A3E5E;
+    background-color: {soft_pressed};
+    border: 1px solid {BORDER_STRONG};
     color: {TEXT};
 }}
 QPushButton[variant="ghost"] {{
@@ -375,7 +439,7 @@ QPushButton[variant="ghost"] {{
 }}
 QPushButton[variant="ghost"]:hover {{
     color: {TEXT};
-    background-color: #162238;
+    background-color: {SURFACE_HOVER};
 }}
 QPushButton[variant="chip"] {{
     background-color: {FIELD};
@@ -415,14 +479,14 @@ QPushButton[variant="chipMint"]:hover {{
     border: 1px solid {BORDER_STRONG};
 }}
 QPushButton[variant="chipMint"]:checked {{
-    background-color: rgba(90, 216, 181, 0.16);
-    border: 1px solid rgba(90, 216, 181, 0.55);
+    background-color: {mint_soft_bg};
+    border: 1px solid {mint_soft_border};
     color: {MINT_SOFT};
     font-weight: 700;
 }}
 QPushButton[variant="chipMint"]:checked:hover {{
-    background-color: rgba(90, 216, 181, 0.24);
-    border: 1px solid rgba(90, 216, 181, 0.70);
+    background-color: {mint_hover_bg};
+    border: 1px solid {mint_hover_border};
     color: {MINT_SOFT};
 }}
 QFrame#viewToggle {{
@@ -443,12 +507,12 @@ QPushButton[variant="segment"]:hover {{
     color: {TEXT};
 }}
 QPushButton[variant="segment"]:checked {{
-    background-color: #213250;
+    background-color: {soft_hover};
     color: {TEXT};
     font-weight: 700;
 }}
 QPushButton[variant="segment"]:checked:hover {{
-    background-color: #283C5E;
+    background-color: {border_hover};
     color: {TEXT};
 }}
 QPushButton#lyricsButton {{
@@ -457,18 +521,18 @@ QPushButton#lyricsButton {{
     font-size: 11.5px;
 }}
 QPushButton#lyricsButton[synced="true"] {{
-    background-color: rgba(90, 216, 181, 0.12);
-    border: 1px solid rgba(90, 216, 181, 0.42);
-    color: #DFF8F0;
+    background-color: {mint_btn_bg};
+    border: 1px solid {mint_btn_border};
+    color: {MINT_SOFT};
     font-weight: 700;
 }}
 QPushButton#lyricsButton[synced="true"]:hover {{
-    background-color: rgba(90, 216, 181, 0.20);
-    border: 1px solid rgba(90, 216, 181, 0.62);
+    background-color: {mint_btn_hover_bg};
+    border: 1px solid {mint_btn_hover_border};
 }}
 QPushButton[variant="favorite"] {{
-    background-color: #17243A;
-    border: 1px solid #2B3E5D;
+    background-color: {SURFACE_HOVER};
+    border: 1px solid {BORDER_STRONG};
     color: {TEXT_SOFT};
     border-radius: 11px;
     padding: 9px 14px;
@@ -476,8 +540,8 @@ QPushButton[variant="favorite"] {{
     font-weight: 600;
 }}
 QPushButton[variant="favorite"]:hover {{
-    background-color: #1E2F4E;
-    border: 1px solid #3B537C;
+    background-color: {soft_hover};
+    border: 1px solid {border_hover};
     color: {TEXT};
 }}
 QPushButton[variant="favorite"]:checked {{
@@ -491,8 +555,8 @@ QPushButton[variant="favorite"]:checked:hover {{
     border: 1px solid rgba(255, 130, 115, 0.62);
 }}
 QPushButton[variant="danger"] {{
-    background-color: rgba(255, 123, 123, 0.12);
-    border: 1px solid rgba(255, 123, 123, 0.35);
+    background-color: {danger_bg};
+    border: 1px solid {danger_border};
     color: {DANGER};
     border-radius: 11px;
     padding: 8px 14px;
@@ -500,8 +564,8 @@ QPushButton[variant="danger"] {{
     font-weight: 700;
 }}
 QPushButton[variant="danger"]:hover {{
-    background-color: rgba(255, 123, 123, 0.2);
-    border: 1px solid rgba(255, 123, 123, 0.5);
+    background-color: {danger_hover_bg};
+    border: 1px solid {danger_hover_border};
 }}
 QPushButton:disabled {{
     color: {FAINT};
@@ -520,7 +584,7 @@ QLineEdit#searchField {{
 }}
 QLineEdit#searchField:focus {{
     border-color: {ACCENT_PRESSED};
-    background-color: #0D1626;
+    background-color: {SURFACE_SOFT};
 }}
 
 /* ---------- Diálogos ---------- */
@@ -532,7 +596,7 @@ QMessageBox QLabel {{
     font-size: 13px;
 }}
 QMessageBox QPushButton {{
-    background-color: #1B2A44;
+    background-color: {SURFACE_HOVER};
     color: {TEXT};
     border-radius: 9px;
     padding: 8px 18px;
@@ -540,7 +604,7 @@ QMessageBox QPushButton {{
     font-size: 12px;
 }}
 QMessageBox QPushButton:hover {{
-    background-color: #24375A;
+    background-color: {soft_hover};
 }}
 QMessageBox QPushButton:default {{
     background-color: {ACCENT};
@@ -564,7 +628,7 @@ QListWidget#appearanceNav::item {{
     margin: 2px 0;
 }}
 QListWidget#appearanceNav::item:hover:!selected {{
-    background-color: #162238;
+    background-color: {SURFACE_HOVER};
     color: {TEXT};
 }}
 QListWidget#appearanceNav::item:selected {{
@@ -615,7 +679,7 @@ QComboBox QAbstractItemView {{
 }}
 QSlider::groove:horizontal {{
     height: 5px;
-    background: #22304A;
+    background: {slider_groove};
     border-radius: 2px;
 }}
 QSlider::sub-page:horizontal {{
@@ -672,12 +736,12 @@ QScrollBar:vertical {{
     margin: 2px 2px 2px 0;
 }}
 QScrollBar::handle:vertical {{
-    background: #2A3B58;
+    background: {scroll_handle};
     border-radius: 4px;
     min-height: 32px;
 }}
 QScrollBar::handle:vertical:hover {{
-    background: #3E557C;
+    background: {scroll_handle_hover};
 }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
     height: 0;
