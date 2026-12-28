@@ -530,3 +530,80 @@ def test_sidebar_settings_button_shortcut_and_dialog_apply(qapp, make_window, mo
     assert window._store.appearance["accent"] == "#7DB7FF"
     assert Store(store.path).appearance["lyrics_size"] == 130
     assert theme.ACCENT == "#7DB7FF"
+
+
+def test_app_general_colors_update_theme_dialog_and_window_live(qapp, make_window) -> None:
+    window, store, _player = make_window()
+    custom = {
+        **DEFAULT_APPEARANCE,
+        "app_bg": "#101418",
+        "app_sidebar_bg": "#161B22",
+        "app_surface": "#1F2630",
+        "app_field_bg": "#0D1117",
+        "app_border": "#30363D",
+        "app_text": "#F0F6FC",
+        "app_text_soft": "#C9D1D9",
+        "app_muted": "#8B949E",
+        "app_faint": "#6E7681",
+        "app_mint": "#3FB950",
+        "app_danger": "#F85149",
+    }
+
+    dialog = AppearanceDialog(window, DEFAULT_APPEARANCE)
+    try:
+        for key in (
+            "app_bg",
+            "app_sidebar_bg",
+            "app_surface",
+            "app_field_bg",
+            "app_border",
+            "app_text",
+            "app_text_soft",
+            "app_muted",
+            "app_faint",
+            "app_mint",
+            "app_danger",
+        ):
+            dialog.color_field(key).set_color(custom[key], emit=True)
+            assert dialog.settings()[key] == custom[key]
+            assert dialog._preview.settings()[key] == custom[key]
+        dialog.restore_defaults()
+        assert dialog.settings()["app_bg"] == DEFAULT_APPEARANCE["app_bg"]
+    finally:
+        dialog.close()
+
+    applied = window.apply_appearance(custom)
+    qapp.processEvents()
+    assert applied["app_bg"] == "#101418"
+    assert Store(store.path).appearance["app_bg"] == "#101418"
+    assert theme.BG == "#101418"
+    assert theme.SIDEBAR == "#161B22"
+    assert theme.SURFACE == "#1F2630"
+    assert theme.FIELD == "#0D1117"
+    assert theme.BORDER == "#30363D"
+    assert theme.TEXT == "#F0F6FC"
+    assert theme.TEXT_SOFT == "#C9D1D9"
+    assert theme.MUTED == "#8B949E"
+    assert theme.FAINT == "#6E7681"
+    assert theme.MINT == "#3FB950"
+    assert theme.DANGER == "#F85149"
+
+    qss = qapp.styleSheet()
+    assert "#101418" in qss
+    assert "#1F2630" in qss
+    assert "#30363D" in qss
+    assert "#F0F6FC" in qss
+    assert "#F85149" in qss
+    assert "#101418" in window._root.styleSheet()
+    assert "#101418" in window._stack.styleSheet()
+    assert "#30363D" in window.sidebar._tip_card.styleSheet()
+    assert "#F0F6FC" in window._library_page._title.styleSheet()
+    assert "#F0F6FC" in window._playlist_page._title.styleSheet()
+    assert "#F0F6FC" in window.now_page._title_label.styleSheet()
+    assert "#6E7681" in window.sidebar._version_label.styleSheet()
+
+    window.apply_appearance(DEFAULT_APPEARANCE, persist=False)
+    qapp.processEvents()
+    assert theme.BG == DEFAULT_APPEARANCE["app_bg"]
+    assert theme.TEXT == DEFAULT_APPEARANCE["app_text"]
+    assert "#090E19" in window._root.styleSheet()
