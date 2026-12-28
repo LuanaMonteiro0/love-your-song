@@ -1015,7 +1015,7 @@ class LibraryPage(QWidget):
             f"QComboBox#tagFilterCombo {{"
             f" background-color: {bg}; border: 1px solid {border}; color: {fg};"
             f" border-radius: 16px; padding: 0px 26px 0px 12px;"
-            f" font-size: 12px; font-weight: {weight}; min-height: 30px; }}"
+            f" font-size: 12px; font-weight: {weight}; min-height: 30px; max-height: 30px; }}"
             f"QComboBox#tagFilterCombo:hover {{"
             f" color: {theme.TEXT if not active_color else fg}; border-color: {hover_border}; }}"
             f"QComboBox#tagFilterCombo:on {{"
