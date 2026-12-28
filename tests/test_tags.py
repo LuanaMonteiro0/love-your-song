@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QDialog
+
 from loveyoursong.core.appearance import DEFAULT_APPEARANCE
 from loveyoursong.core.library import Track
 from loveyoursong.core.store import Store, normalize_key
@@ -138,5 +142,80 @@ def test_playlist_context_menu_includes_tags(qapp, tmp_path: Path) -> None:
         assert actions[f"toggle_tag:{tag['id']}"].isChecked() is True
         assert "manage_tags" in actions
         menu.deleteLater()
+    finally:
+        window.close()
+
+
+def test_enter_in_tag_input_adds_multiple_tags_without_closing_dialog(qapp) -> None:
+    dialog = AppearanceDialog(None, DEFAULT_APPEARANCE, tags=[])
+    accepted = []
+    dialog.accepted.connect(lambda: accepted.append(True))
+    dialog.show()
+    try:
+        dialog.select_section("tags")
+        qapp.processEvents()
+        dialog._tag_input.setFocus()
+        qapp.processEvents()
+
+        dialog._tag_input.setText("Relax")
+        QTest.keyClick(dialog._tag_input, Qt.Key.Key_Return)
+        qapp.processEvents()
+        assert [tag["name"] for tag in dialog.tags()] == ["Relax"]
+        assert dialog._tag_input.text() == ""
+        assert dialog.result() != QDialog.DialogCode.Accepted
+        assert accepted == []
+        assert not dialog.isHidden()
+
+        dialog._tag_input.setText("Viagem")
+        QTest.keyClick(dialog._tag_input, Qt.Key.Key_Enter)
+        qapp.processEvents()
+        assert [tag["name"] for tag in dialog.tags()] == ["Relax", "Viagem"]
+        assert dialog._tag_input.text() == ""
+        assert dialog.result() != QDialog.DialogCode.Accepted
+        assert accepted == []
+        assert not dialog.isHidden()
+    finally:
+        dialog.close()
+
+
+def test_tags_shown_in_library_list_and_now_playing_menu(qapp, tmp_path: Path) -> None:
+    window, _store, tracks = _make_window(tmp_path)
+    try:
+        chill = window.create_tag("Chill")
+        foco = window.create_tag("Foco")
+        assert chill is not None and foco is not None
+
+        window.play_path(tracks[0].path, context=[t.path for t in tracks], autoplay=False)
+        assert window.now_page.tag_names() == []
+        assert window.now_page._tags_row.isHidden()
+
+        window.toggle_track_tag(tracks[0].path, chill["id"])
+        window.toggle_track_tag(tracks[0].path, foco["id"])
+
+        # Listagem da biblioteca recebe e expõe os nomes das tags.
+        key = normalize_key(tracks[0].path)
+        assert window.library_page.delegate.tag_labels[key] == ["Chill", "Foco"]
+        index = window.library_page._model.index(0, 0)
+        tooltip = window.library_page._model.data(index, Qt.ItemDataRole.ToolTipRole)
+        assert "Tags: Chill, Foco" in tooltip
+
+        # Tela "Tocando agora" exibe as tags e oferece menu para editá-las.
+        assert window.now_page.tag_names() == ["Chill", "Foco"]
+        assert not window.now_page._tags_row.isHidden()
+        menu, actions = window._build_now_tags_menu()
+        assert actions[f"toggle_tag:{chill['id']}"].isChecked() is True
+        assert actions[f"toggle_tag:{foco['id']}"].isChecked() is True
+        assert "manage_tags" in actions
+        menu.deleteLater()
+
+        # Excluir uma tag atualiza imediatamente a tela "Tocando agora" e a listagem.
+        window.delete_tag(chill["id"])
+        assert window.now_page.tag_names() == ["Foco"]
+        assert window.library_page.delegate.tag_labels[key] == ["Foco"]
+
+        # Trocar para faixa sem tags limpa os selos em "Tocando agora".
+        window.play_path(tracks[1].path, context=[t.path for t in tracks], autoplay=False)
+        assert window.now_page.tag_names() == []
+        assert window.now_page._tags_row.isHidden()
     finally:
         window.close()
