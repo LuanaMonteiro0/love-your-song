@@ -303,6 +303,7 @@ class NowPlayingPage(QWidget):
     removeLyricsRequested = Signal()
     favoriteToggled = Signal()
     addToPlaylistRequested = Signal(QPoint)
+    tagsMenuRequested = Signal(QPoint)
     offsetStepRequested = Signal(int)
     lineActivated = Signal(int)
     openLibraryRequested = Signal()
@@ -316,6 +317,7 @@ class NowPlayingPage(QWidget):
         self._track: Track | None = None
         self._duration_ms = 0
         self._offset_ms = 0
+        self._tag_names: list[str] = []
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -376,7 +378,26 @@ class NowPlayingPage(QWidget):
         )
         chips.addWidget(self._format_pill)
         chips.addStretch(1)
+        self._tags_button = QPushButton("  Tags", left)
+        self._tags_button.setObjectName("nowTagsButton")
+        self._tags_button.setProperty("variant", "soft")
+        self._tags_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._tags_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._tags_button.setFixedHeight(28)
+        self._tags_button.setIcon(icons.icon("tag", theme.TEXT_SOFT, 13))
+        self._tags_button.setToolTip("Associar ou remover tags desta música")
+        self._tags_button.clicked.connect(self._emit_tags_menu)
+        chips.addWidget(self._tags_button)
         left_layout.addLayout(chips)
+
+        self._tags_row = QWidget(left)
+        self._tags_row.setObjectName("nowTagsRow")
+        self._tags_row.setStyleSheet("QWidget#nowTagsRow { background: transparent; }")
+        self._tags_layout = QHBoxLayout(self._tags_row)
+        self._tags_layout.setContentsMargins(0, 8, 0, 0)
+        self._tags_layout.setSpacing(6)
+        self._tags_row.setVisible(False)
+        left_layout.addWidget(self._tags_row)
         left_layout.addSpacing(12)
 
         track_actions = QHBoxLayout()
@@ -521,6 +542,8 @@ class NowPlayingPage(QWidget):
             " border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 24px; }"
         )
         self._artist_label.set_color(theme.ACCENT_HOVER)
+        self._tags_button.setIcon(icons.icon("tag", theme.TEXT_SOFT, 13))
+        self._rebuild_tag_pills()
         self._empty_track.apply_appearance()
         self._empty_lyrics.apply_appearance()
         self._offset_control.set_offset(self._offset_ms)
@@ -530,6 +553,59 @@ class NowPlayingPage(QWidget):
     def _emit_add_to_playlist(self) -> None:
         pos = self._playlist_button.mapToGlobal(QPoint(0, self._playlist_button.height() + 4))
         self.addToPlaylistRequested.emit(pos)
+
+    def _emit_tags_menu(self) -> None:
+        pos = self._tags_button.mapToGlobal(QPoint(0, self._tags_button.height() + 4))
+        self.tagsMenuRequested.emit(pos)
+
+    def tag_names(self) -> list[str]:
+        return list(self._tag_names)
+
+    def set_tags(self, names: list[str]) -> None:
+        self._tag_names = [str(name) for name in names if str(name).strip()]
+        self._rebuild_tag_pills()
+
+    def _rebuild_tag_pills(self) -> None:
+        while self._tags_layout.count():
+            item = self._tags_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+        if not self._tag_names:
+            self._tags_row.setVisible(False)
+            self._tags_button.setToolTip("Associar ou remover tags desta música")
+            return
+        max_shown = 3
+        visible = self._tag_names[:max_shown]
+        overflow = len(self._tag_names) - len(visible)
+        bg = theme.accent_rgba(0.14)
+        border = theme.accent_rgba(0.40)
+        fg = theme.ACCENT_HOVER
+        full_tip = "Tags: " + ", ".join(self._tag_names)
+        for name in visible:
+            pill = QLabel(name, self._tags_row)
+            pill.setFont(theme.fonts().ui_font(10, 600))
+            pill.setToolTip(full_tip)
+            pill.setStyleSheet(
+                f"QLabel {{ color: {fg}; background-color: {bg};"
+                f" border: 1px solid {border}; border-radius: 9px; padding: 2px 8px; }}"
+            )
+            self._tags_layout.addWidget(pill)
+        if overflow > 0:
+            more = QLabel(f"+{overflow}", self._tags_row)
+            more.setFont(theme.fonts().ui_font(10, 600))
+            more.setToolTip(full_tip)
+            more.setStyleSheet(
+                f"QLabel {{ color: {fg}; background-color: {bg};"
+                f" border: 1px solid {border}; border-radius: 9px; padding: 2px 7px; }}"
+            )
+            self._tags_layout.addWidget(more)
+        self._tags_layout.addStretch(1)
+        self._tags_row.setToolTip(full_tip)
+        self._tags_row.setVisible(True)
+        self._tags_button.setToolTip(f"{full_tip}\nClique para editar as tags")
 
     def _bind_location_context(self, widget: QWidget) -> None:
         widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -555,6 +631,7 @@ class NowPlayingPage(QWidget):
         if track is None:
             self._stack.setCurrentWidget(self._empty_track)
             self._cover.set_track(None)
+            self.set_tags([])
             return
         self._cover.set_track(track)
         self._title_label.setText(track.title)

@@ -195,6 +195,7 @@ class MainWindow(QMainWindow):
         self._now_page.removeLyricsRequested.connect(self.disconnect_lyrics)
         self._now_page.favoriteToggled.connect(self._on_now_favorite)
         self._now_page.addToPlaylistRequested.connect(self._show_add_to_playlist_menu)
+        self._now_page.tagsMenuRequested.connect(self._show_now_tags_menu)
         self._now_page.offsetStepRequested.connect(self.step_lyrics_offset)
         self._now_page.lineActivated.connect(self._on_line_activated)
         self._now_page.openLibraryRequested.connect(self.show_library)
@@ -341,9 +342,22 @@ class MainWindow(QMainWindow):
             self._offer_restart_for_scale()
 
     # ------------------------------------------------------------------ tags
+    def _track_tag_names(self, path: str | Path) -> list[str]:
+        tag_ids = set(self._store.tags_for(path))
+        if not tag_ids:
+            return []
+        return [item["name"] for item in self._store.tags if item["id"] in tag_ids]
+
+    def _refresh_now_playing_tags(self) -> None:
+        if self._current_track is None:
+            self._now_page.set_tags([])
+            return
+        self._now_page.set_tags(self._track_tag_names(self._current_track.path))
+
     def _refresh_library_tags(self) -> None:
         self._library_page.set_tags(self._store.tags)
         self._library_page.set_track_tags(self._store.track_tags_map())
+        self._refresh_now_playing_tags()
 
     def apply_tags(self, tags: list[dict]) -> None:
         self._store.replace_tags(tags)
@@ -1606,6 +1620,26 @@ class MainWindow(QMainWindow):
                 self._handle_track_context_choice(track, key)
                 break
 
+    def _build_now_tags_menu(self) -> tuple[QMenu, dict[str, object]]:
+        menu = QMenu(self)
+        actions: dict[str, object] = {}
+        if self._current_track is not None:
+            self._fill_tags_menu(menu, actions, self._current_track)
+        return menu, actions
+
+    def _show_now_tags_menu(self, global_pos: QPoint) -> None:
+        track = self._current_track
+        if track is None:
+            return
+        menu, actions = self._build_now_tags_menu()
+        chosen = menu.exec(global_pos)
+        if chosen is None:
+            return
+        for key, action in actions.items():
+            if chosen is action:
+                self._handle_track_context_choice(track, key)
+                break
+
     # ---------------------------------------------------------------- faixas
     def _lookup_track(self, path: str | Path | None) -> Track | None:
         if not path:
@@ -1730,6 +1764,7 @@ class MainWindow(QMainWindow):
         favorite = self._store.is_favorite(track.path)
 
         self._now_page.set_track(track)
+        self._now_page.set_tags(self._track_tag_names(track.path))
         self._now_page.set_position(0)
         self._now_page.set_duration(self._duration_ms)
         self._now_page.set_favorite(favorite)
