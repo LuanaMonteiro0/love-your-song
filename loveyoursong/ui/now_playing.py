@@ -311,6 +311,10 @@ class NowPlayingPage(QWidget):
     openLocationRequested = Signal()
     copyLocationRequested = Signal()
     locationMenuRequested = Signal(QPoint)
+    stageModeToggled = Signal(bool)
+    sleepTimerRequested = Signal()
+    shareLyricRequested = Signal()
+    handsFreeToggled = Signal()
 
     def __init__(self, provider: CoverProvider, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -320,6 +324,9 @@ class NowPlayingPage(QWidget):
         self._offset_ms = 0
         self._tag_names: list[str] = []
         self._tag_items: list[tuple[str, str]] = []
+        self._stage_mode = False
+        self._hands_free = False
+        self._sleep_active = False
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -526,6 +533,35 @@ class NowPlayingPage(QWidget):
         self._remove_button.setVisible(False)
         header.addWidget(self._remove_button)
 
+        self._poster_button = IconButton(
+            self._lyrics_card, "image", size=30, icon_size=15, color=theme.MUTED,
+            tooltip="Compartilhar trecho da letra como imagem",
+        )
+        self._poster_button.clicked.connect(self.shareLyricRequested.emit)
+        self._poster_button.setVisible(False)
+        header.addWidget(self._poster_button)
+
+        self._sleep_button = IconButton(
+            self._lyrics_card, "clock", size=30, icon_size=15, color=theme.MUTED,
+            tooltip="Timer para dormir",
+        )
+        self._sleep_button.clicked.connect(self.sleepTimerRequested.emit)
+        header.addWidget(self._sleep_button)
+
+        self._handsfree_button = IconButton(
+            self._lyrics_card, "sun", size=30, icon_size=15, color=theme.MUTED,
+            tooltip="Modo handsfree (manter tela acesa)",
+        )
+        self._handsfree_button.clicked.connect(self.handsFreeToggled.emit)
+        header.addWidget(self._handsfree_button)
+
+        self._stage_button = IconButton(
+            self._lyrics_card, "expand", size=30, icon_size=15, color=theme.MUTED,
+            tooltip="Modo palco (expandir letra em tela cheia)",
+        )
+        self._stage_button.clicked.connect(lambda: self.set_stage_mode(not self._stage_mode, emit=True))
+        header.addWidget(self._stage_button)
+
         card_layout.addLayout(header)
         card_layout.addSpacing(2)
 
@@ -731,6 +767,7 @@ class NowPlayingPage(QWidget):
             self._status_pill.set_state("SEM LETRA", "none")
             self._offset_control.setVisible(False)
             self._remove_button.setVisible(False)
+            self._poster_button.setVisible(False)
             self._lyrics_stack.setCurrentWidget(self._empty_lyrics)
             self._lyrics_view.set_lyrics(None, duration_ms=self._duration_ms, offset_ms=offset_ms)
             return
@@ -742,8 +779,40 @@ class NowPlayingPage(QWidget):
         self._offset_control.setVisible(synced)
         self._offset_control.set_offset(self._offset_ms)
         self._remove_button.setVisible(bool(can_remove))
+        self._poster_button.setVisible(True)
         self._lyrics_stack.setCurrentWidget(self._lyrics_view)
         self._lyrics_view.set_lyrics(lyrics, duration_ms=self._duration_ms, offset_ms=self._offset_ms)
+
+    def is_stage_mode(self) -> bool:
+        return self._stage_mode
+
+    def set_stage_mode(self, enabled: bool, *, emit: bool = False) -> None:
+        enabled = bool(enabled)
+        if enabled == self._stage_mode:
+            return
+        self._stage_mode = enabled
+        self._left.setVisible(not enabled)
+        self._stage_button.set_icon_name("minimize" if enabled else "expand")
+        self._stage_button.set_active(enabled)
+        self._stage_button.setToolTip(
+            "Sair do modo palco (Esc)" if enabled else "Modo palco (expandir letra em tela cheia)"
+        )
+        if emit:
+            self.stageModeToggled.emit(enabled)
+
+    def set_hands_free(self, enabled: bool) -> None:
+        self._hands_free = bool(enabled)
+        self._handsfree_button.set_active(self._hands_free)
+        self._handsfree_button.setToolTip(
+            "Modo handsfree ativo — tela sempre acesa"
+            if self._hands_free
+            else "Modo handsfree (manter tela acesa)"
+        )
+
+    def set_sleep_timer_state(self, active: bool, tooltip: str = "") -> None:
+        self._sleep_active = bool(active)
+        self._sleep_button.set_active(self._sleep_active)
+        self._sleep_button.setToolTip(tooltip or ("Timer para dormir ativo" if active else "Timer para dormir"))
 
     def set_offset_ms(self, offset_ms: int) -> None:
         self._offset_ms = int(offset_ms)

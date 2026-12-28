@@ -70,6 +70,8 @@ class PlayerBar(QWidget):
     favoriteToggled = Signal()
     lyricsRequested = Signal()
     nowPlayingRequested = Signal()
+    queueRequested = Signal()
+    audioToolsRequested = Signal()
 
     def __init__(self, provider: CoverProvider, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -180,6 +182,18 @@ class PlayerBar(QWidget):
         self._lyrics_button.setToolTip("Abrir a letra da música atual")
         self._lyrics_button.clicked.connect(self.lyricsRequested.emit)
         right_layout.addWidget(self._lyrics_button)
+
+        self._queue_button = IconButton(
+            right, "queue", size=32, icon_size=17, color=theme.MUTED, tooltip="Fila de reprodução"
+        )
+        self._queue_button.clicked.connect(self.queueRequested.emit)
+        right_layout.addWidget(self._queue_button)
+
+        self._audio_tools_button = IconButton(
+            right, "audio-lines", size=32, icon_size=17, color=theme.MUTED, tooltip="Áudio e efeitos (velocidade, loop A–B, ReplayGain)"
+        )
+        self._audio_tools_button.clicked.connect(self.audioToolsRequested.emit)
+        right_layout.addWidget(self._audio_tools_button)
 
         self._mute = IconButton(right, "volume", size=32, icon_size=18, color=theme.MUTED, tooltip="Silenciar (M)")
         right_layout.addWidget(self._mute)
