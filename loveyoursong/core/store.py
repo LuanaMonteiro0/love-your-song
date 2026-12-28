@@ -16,9 +16,11 @@ from pathlib import Path
 
 from .appearance import DEFAULT_APPEARANCE, is_valid_hex_color, sanitize_appearance
 from .library import AUDIO_EXTENSIONS
+from .sorting import DEFAULT_SORT_MODE, normalize_sort_mode
 from .util import normalize_text
 
 REPEAT_MODES: tuple[str, ...] = ("off", "all", "one")
+MAX_RECENT_KEYS = 80
 
 DEFAULTS: dict = {
     "version": 1,
@@ -29,6 +31,12 @@ DEFAULTS: dict = {
     "lrc_map": {},
     "favorites": [],
     "lyrics_offsets": {},
+    "recent_keys": [],
+    "play_counts": {},
+    "sort_mode": DEFAULT_SORT_MODE,
+    "hands_free": False,
+    "playback_speed": 1.0,
+    "replay_gain": False,
     "volume": 85,
     "repeat": "off",
     "shuffle": False,
@@ -93,6 +101,11 @@ class Store:
                     self.data[key] = int(value)
                 except (TypeError, ValueError):
                     self.data[key] = default
+            elif isinstance(default, float):
+                try:
+                    self.data[key] = float(value)
+                except (TypeError, ValueError):
+                    self.data[key] = default
             else:
                 self.data[key] = value if isinstance(value, type(default)) else default
 
@@ -111,11 +124,58 @@ class Store:
             if isinstance(value, (int, float)) and int(value) != 0
         }
         self.data["volume"] = max(0, min(100, int(self.data["volume"])))
+        self.data["sort_mode"] = normalize_sort_mode(self.data.get("sort_mode"))
+        self.data["hands_free"] = bool(self.data.get("hands_free", False))
+        try:
+            speed = float(self.data.get("playback_speed", 1.0))
+        except (TypeError, ValueError):
+            speed = 1.0
+        if speed != speed:  # NaN
+            speed = 1.0
+        self.data["playback_speed"] = max(0.5, min(2.0, speed))
+        self.data["replay_gain"] = bool(self.data.get("replay_gain", False))
+        self.data["recent_keys"] = self._clean_recent_keys(self.data.get("recent_keys"))
+        self.data["play_counts"] = self._clean_play_counts(self.data.get("play_counts"))
         if self.data["repeat"] not in REPEAT_MODES:
             self.data["repeat"] = "off"
         if not isinstance(self.data["last_track"], str):
             self.data["last_track"] = ""
         self.data["appearance"] = sanitize_appearance(self.data.get("appearance"))
+
+    @staticmethod
+    def _clean_recent_keys(raw: object) -> list[str]:
+        if not isinstance(raw, list):
+            return []
+        result: list[str] = []
+        seen: set[str] = set()
+        for item in raw:
+            if not isinstance(item, str) or not item.strip():
+                continue
+            key = normalize_key(item)
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(key)
+            if len(result) >= MAX_RECENT_KEYS:
+                break
+        return result
+
+    @staticmethod
+    def _clean_play_counts(raw: object) -> dict[str, int]:
+        if not isinstance(raw, dict):
+            return {}
+        result: dict[str, int] = {}
+        for raw_key, raw_count in raw.items():
+            if not isinstance(raw_key, str) or not raw_key.strip():
+                continue
+            try:
+                count = int(raw_count)
+            except (TypeError, ValueError):
+                continue
+            if count > 0:
+                key = normalize_key(raw_key)
+                result[key] = max(result.get(key, 0), count)
+        return result
 
     def save(self) -> bool:
         self.last_error = ""
@@ -306,6 +366,26 @@ class Store:
         except StopIteration:
             return False
         target = max(0, min(len(playlist["tracks"]) - 1, index + int(delta)))
+        if target == index:
+            return False
+        track = playlist["tracks"].pop(index)
+        playlist["tracks"].insert(target, track)
+        return True
+
+    def move_playlist_track_to(self, playlist_id: str, audio_path: str | Path, target_index: int) -> bool:
+        playlist = self.find_playlist(playlist_id)
+        if playlist is None or not playlist["tracks"]:
+            return False
+        key = normalize_key(audio_path)
+        try:
+            index = next(
+                position
+                for position, item in enumerate(playlist["tracks"])
+                if normalize_key(item) == key
+            )
+        except StopIteration:
+            return False
+        target = max(0, min(len(playlist["tracks"]) - 1, int(target_index)))
         if target == index:
             return False
         track = playlist["tracks"].pop(index)
@@ -531,7 +611,150 @@ class Store:
     def toggle_favorite(self, audio_path: str | Path) -> bool:
         return self.set_favorite(audio_path, not self.is_favorite(audio_path))
 
+    # -- histórico e contagens ---------------------------------------------
+    @property
+    def recent_keys(self) -> list[str]:
+        return list(self.data["recent_keys"])
+
+    @property
+    def play_counts(self) -> dict[str, int]:
+        return dict(self.data["play_counts"])
+
+    def play_count(self, audio_path: str | Path) -> int:
+        return int(self.data["play_counts"].get(normalize_key(audio_path), 0))
+
+    def record_play(self, audio_path: str | Path) -> None:
+        key = normalize_key(audio_path)
+        if not key:
+            return
+        recent: list[str] = self.data["recent_keys"]
+        if key in recent:
+            recent.remove(key)
+        recent.insert(0, key)
+        if len(recent) > MAX_RECENT_KEYS:
+            del recent[MAX_RECENT_KEYS:]
+        counts: dict[str, int] = self.data["play_counts"]
+        counts[key] = int(counts.get(key, 0)) + 1
+
+    # -- backup ------------------------------------------------------------
+    def export_backup(self) -> dict:
+        """Exporta preferências, playlists, tags, letras e histórico (sem scan_cache nem last_track)."""
+        payload = copy.deepcopy(self.data)
+        payload.pop("scan_cache", None)
+        payload.pop("last_track", None)
+        payload["backup"] = True
+        payload["app"] = "love-your-song"
+        return payload
+
+    def import_backup(self, raw: object) -> bool:
+        """Restaura um backup JSON preservando o cache de varredura local."""
+        if not isinstance(raw, dict):
+            return False
+        has_known = any(
+            key in raw for key in ("favorites", "playlists", "folders", "lrc_map", "tags")
+        )
+        if not has_known:
+            return False
+        cache = copy.deepcopy(self.data.get("scan_cache", {}))
+        last_track = self.data.get("last_track", "")
+        restored = copy.deepcopy(DEFAULTS)
+        for key, default in DEFAULTS.items():
+            if key in ("scan_cache", "last_track"):
+                continue
+            if key not in raw:
+                continue
+            value = raw[key]
+            if isinstance(default, dict) and isinstance(value, dict):
+                restored[key] = copy.deepcopy(value)
+            elif isinstance(default, list) and isinstance(value, list):
+                restored[key] = copy.deepcopy(value)
+            elif isinstance(default, bool):
+                restored[key] = bool(value)
+            elif isinstance(default, int):
+                try:
+                    restored[key] = int(value)
+                except (TypeError, ValueError):
+                    restored[key] = default
+            elif isinstance(default, float):
+                try:
+                    restored[key] = float(value)
+                except (TypeError, ValueError):
+                    restored[key] = default
+            elif isinstance(value, type(default)):
+                restored[key] = value
+        # Sanitiza usando a mesma lógica de load()
+        self.data = restored
+        self.data["folders"] = [str(folder) for folder in self.data["folders"] if isinstance(folder, str)]
+        self.data["playlists"] = self._clean_playlists(self.data["playlists"])
+        self.data["tags"] = self._clean_tags(self.data["tags"])
+        valid_tag_ids = {item["id"] for item in self.data["tags"]}
+        self.data["track_tags"] = self._clean_track_tags(self.data["track_tags"], valid_tag_ids)
+        self.data["favorites"] = [str(item) for item in self.data["favorites"] if isinstance(item, str)]
+        self.data["lrc_map"] = {
+            str(key): str(value) for key, value in self.data["lrc_map"].items() if isinstance(value, str) and value
+        }
+        self.data["lyrics_offsets"] = {
+            str(key): int(value)
+            for key, value in self.data["lyrics_offsets"].items()
+            if isinstance(value, (int, float)) and int(value) != 0
+        }
+        self.data["volume"] = max(0, min(100, int(self.data["volume"])))
+        self.data["sort_mode"] = normalize_sort_mode(self.data.get("sort_mode"))
+        self.data["hands_free"] = bool(self.data.get("hands_free", False))
+        try:
+            speed = float(self.data.get("playback_speed", 1.0))
+        except (TypeError, ValueError):
+            speed = 1.0
+        self.data["playback_speed"] = max(0.5, min(2.0, 1.0 if speed != speed else speed))
+        self.data["replay_gain"] = bool(self.data.get("replay_gain", False))
+        self.data["recent_keys"] = self._clean_recent_keys(self.data.get("recent_keys"))
+        self.data["play_counts"] = self._clean_play_counts(self.data.get("play_counts"))
+        if self.data["repeat"] not in REPEAT_MODES:
+            self.data["repeat"] = "off"
+        self.data["appearance"] = sanitize_appearance(self.data.get("appearance"))
+        self.data["scan_cache"] = cache
+        self.data["last_track"] = last_track
+        return True
+
     # -- ajustes simples ---------------------------------------------------
+    @property
+    def sort_mode(self) -> str:
+        return str(self.data["sort_mode"])
+
+    @sort_mode.setter
+    def sort_mode(self, value: str) -> None:
+        self.data["sort_mode"] = normalize_sort_mode(value)
+
+    @property
+    def hands_free(self) -> bool:
+        return bool(self.data["hands_free"])
+
+    @hands_free.setter
+    def hands_free(self, value: bool) -> None:
+        self.data["hands_free"] = bool(value)
+
+    @property
+    def playback_speed(self) -> float:
+        return float(self.data["playback_speed"])
+
+    @playback_speed.setter
+    def playback_speed(self, value: float) -> None:
+        try:
+            speed = float(value)
+        except (TypeError, ValueError):
+            speed = 1.0
+        if speed != speed:
+            speed = 1.0
+        self.data["playback_speed"] = max(0.5, min(2.0, speed))
+
+    @property
+    def replay_gain(self) -> bool:
+        return bool(self.data["replay_gain"])
+
+    @replay_gain.setter
+    def replay_gain(self, value: bool) -> None:
+        self.data["replay_gain"] = bool(value)
+
     @property
     def volume(self) -> int:
         return int(self.data["volume"])

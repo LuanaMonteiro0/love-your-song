@@ -170,6 +170,68 @@ class PlayQueue:
         self._position = self._order.index(item_index)
         return True
 
+    # -- edição da fila ----------------------------------------------------
+    def ordered_items(self) -> list[str]:
+        """Caminhos na ordem efetiva de reprodução (respeita aleatório)."""
+        return [self._items[index] for index in self._order if 0 <= index < len(self._items)]
+
+    def order_index_of(self, path: str) -> int:
+        return self.find(path)
+
+    def add_next(self, path: str) -> bool:
+        """Coloca ``path`` imediatamente depois da faixa atual (ou inicia a fila vazia)."""
+        if self._order and path == self.current:
+            return False
+        try:
+            item_index = self._items.index(path)
+        except ValueError:
+            self._items.append(path)
+            item_index = len(self._items) - 1
+        current_item = self.current_index
+        if item_index in self._order:
+            self._order.remove(item_index)
+        if current_item >= 0 and current_item in self._order:
+            insert_at = self._order.index(current_item) + 1
+        else:
+            insert_at = len(self._order) if current_item >= 0 else 0
+        insert_at = max(0, min(insert_at, len(self._order)))
+        self._order.insert(insert_at, item_index)
+        if current_item >= 0 and current_item in self._order:
+            self._position = self._order.index(current_item)
+        elif self._position < 0 or self._position >= len(self._order):
+            self._position = 0
+        return True
+
+    def move_key_by(self, path: str, delta: int) -> bool:
+        from_pos = self.order_index_of(path)
+        if from_pos < 0 or delta == 0:
+            return False
+        to_pos = max(0, min(len(self._order) - 1, from_pos + int(delta)))
+        return self.move_order_position(from_pos, to_pos)
+
+    def move_order_position(self, from_pos: int, to_pos: int) -> bool:
+        if (
+            not (0 <= from_pos < len(self._order))
+            or not (0 <= to_pos < len(self._order))
+            or from_pos == to_pos
+        ):
+            return False
+        current_item = self.current_index
+        moving = self._order.pop(from_pos)
+        to_pos = max(0, min(to_pos, len(self._order)))
+        self._order.insert(to_pos, moving)
+        if current_item >= 0 and current_item in self._order:
+            self._position = self._order.index(current_item)
+        return True
+
+    def remove_key(self, path: str) -> bool:
+        """Remove uma faixa da fila; a faixa atual não pode ser removida."""
+        if path == self.current:
+            return False
+        before = len(self._items)
+        self.remove(path)
+        return len(self._items) != before
+
     def remove(self, path: str) -> None:
         try:
             item_index = self._items.index(path)
