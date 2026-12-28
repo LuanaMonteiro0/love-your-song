@@ -326,12 +326,15 @@ class MainWindow(QMainWindow):
 
     def open_appearance_settings(self, section: str | None = None) -> None:
         old_scale = int(self._store.appearance.get("ui_scale", 0) or 0)
-        dialog = AppearanceDialog(self, self._store.appearance, tags=self._store.tags)
-        if section:
+        dialog = AppearanceDialog(self, self._store.appearance)
+        if hasattr(dialog, "set_tags"):
+            dialog.set_tags(self._store.tags)
+        if section and hasattr(dialog, "select_section"):
             dialog.select_section(section)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
-        self.apply_tags(dialog.tags())
+        if hasattr(dialog, "tags"):
+            self.apply_tags(dialog.tags())
         normalized = self.apply_appearance(dialog.settings())
         new_scale = int(normalized.get("ui_scale", 0) or 0)
         if new_scale != old_scale:

@@ -958,6 +958,14 @@ class AppearanceDialog(QDialog):
     def tags(self) -> list[dict]:
         return copy.deepcopy(self._tags)
 
+    def set_tags(self, tags: list[dict]) -> None:
+        self._tags = [
+            {"id": str(item["id"]), "name": str(item["name"])}
+            for item in (tags or [])
+            if isinstance(item, dict) and item.get("id") and item.get("name")
+        ]
+        self._rebuild_tags_list()
+
     def add_tag(self, name: str) -> dict | None:
         cleaned = " ".join(str(name).strip().split())[:40]
         if not cleaned:
