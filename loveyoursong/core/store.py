@@ -14,7 +14,7 @@ import tempfile
 import uuid
 from pathlib import Path
 
-from .appearance import DEFAULT_APPEARANCE, sanitize_appearance
+from .appearance import DEFAULT_APPEARANCE, is_valid_hex_color, sanitize_appearance
 from .library import AUDIO_EXTENSIONS
 from .util import normalize_text
 
@@ -321,6 +321,13 @@ class Store:
         return cleaned[:40]
 
     @staticmethod
+    def _clean_tag_color(color: object) -> str:
+        if not isinstance(color, str):
+            return ""
+        candidate = color.strip().upper()
+        return candidate if is_valid_hex_color(candidate) else ""
+
+    @staticmethod
     def _clean_tags(raw: object) -> list[dict]:
         if not isinstance(raw, list):
             return []
@@ -337,7 +344,11 @@ class Store:
             name_key = normalize_text(name)
             if not name_key or name_key in seen_names:
                 continue
-            tags.append({"id": tag_id, "name": name})
+            tag: dict = {"id": tag_id, "name": name}
+            color = Store._clean_tag_color(item.get("color"))
+            if color:
+                tag["color"] = color
+            tags.append(tag)
             seen_ids.add(tag_id)
             seen_names.add(name_key)
         return tags
@@ -390,13 +401,27 @@ class Store:
             if item["id"] != ignore_id
         )
 
-    def create_tag(self, name: str) -> dict | None:
+    def create_tag(self, name: str, color: str = "") -> dict | None:
         cleaned = self._clean_tag_name(name)
         if not cleaned or self.tag_name_exists(cleaned):
             return None
-        tag = {"id": uuid.uuid4().hex, "name": cleaned}
+        tag: dict = {"id": uuid.uuid4().hex, "name": cleaned}
+        cleaned_color = self._clean_tag_color(color)
+        if cleaned_color:
+            tag["color"] = cleaned_color
         self.data["tags"].append(tag)
         return copy.deepcopy(tag)
+
+    def set_tag_color(self, tag_id: str, color: str) -> bool:
+        tag = self.find_tag(tag_id)
+        if tag is None:
+            return False
+        cleaned_color = self._clean_tag_color(color)
+        if cleaned_color:
+            tag["color"] = cleaned_color
+        else:
+            tag.pop("color", None)
+        return True
 
     def rename_tag(self, tag_id: str, name: str) -> bool:
         tag = self.find_tag(tag_id)

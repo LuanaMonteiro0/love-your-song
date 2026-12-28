@@ -274,3 +274,21 @@ def test_tags_load_sanitizes_corrupt_entries(tmp_path: Path) -> None:
     store = Store(path)
     assert store.tags == [{"id": "t1", "name": "Favoritos"}]
     assert store.tags_for(audio) == ["t1"]
+
+
+def test_tags_custom_color_persistence_and_sanitization(tmp_path: Path) -> None:
+    path = tmp_path / "store.json"
+    store = Store(path)
+    chill = store.create_tag("Chill", color="#5ad8b5")
+    assert chill is not None and chill["color"] == "#5AD8B5"
+    plain = store.create_tag("Rock", color="invalida")
+    assert plain is not None and "color" not in plain
+    assert store.set_tag_color(plain["id"], "#ff7b7b") is True
+    assert store.set_tag_color("nao-existe", "#123456") is False
+    assert store.save() is True
+
+    reloaded = Store(path)
+    assert reloaded.get_tag(chill["id"])["color"] == "#5AD8B5"
+    assert reloaded.get_tag(plain["id"])["color"] == "#FF7B7B"
+    assert reloaded.set_tag_color(plain["id"], "") is True
+    assert "color" not in reloaded.get_tag(plain["id"])
