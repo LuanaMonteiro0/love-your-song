@@ -98,6 +98,7 @@ class TrackListModel(QAbstractListModel):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._tracks: list[Track] = []
+        self.tag_labels: dict[str, list[str]] = {}
 
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
         return 0 if parent.isValid() else len(self._tracks)
@@ -109,7 +110,11 @@ class TrackListModel(QAbstractListModel):
             return self._tracks[index.row()]
         if role == Qt.ItemDataRole.ToolTipRole:
             track = self._tracks[index.row()]
-            return f"{track.title}\n{track.artist or 'Artista desconhecido'}"
+            tip = f"{track.title}\n{track.artist or 'Artista desconhecido'}"
+            labels = self.tag_labels.get(normalize_key(track.path))
+            if labels:
+                tip += "\nTags: " + ", ".join(labels)
+            return tip
         return None
 
     def set_tracks(self, tracks: list[Track]) -> None:
@@ -132,6 +137,7 @@ class TrackDelegate(QStyledItemDelegate):
         self.provider = provider
         self.favorites: set[str] = set()
         self.lrc_states: dict[str, str] = {}
+        self.tag_labels: dict[str, list[str]] = {}
         self.playing_key = ""
         self.playing = False
         self.phase = 0.0
@@ -221,9 +227,58 @@ class TrackDelegate(QStyledItemDelegate):
         artist_name = track.artist or "Artista desconhecido"
         painter.setFont(artist_font)
         painter.setPen(QColor("#D6B589") if is_playing_row else QColor(theme.MUTED))
-        artist_text = artist_metrics.elidedText(artist_name, Qt.TextElideMode.ElideRight, text_width)
         artist_baseline = block_top + title_metrics.height() + 1.0 + artist_metrics.ascent()
-        painter.drawText(QPointF(text_x, artist_baseline), artist_text)
+        tags = self.tag_labels.get(key) or ()
+        if tags:
+            tag_font = theme.fonts().ui_font(9.5, 600)
+            tag_metrics = QFontMetricsF(tag_font)
+            accent = QColor(theme.ACCENT)
+            pill_fill = QColor(accent.red(), accent.green(), accent.blue(), 30)
+            pill_border = QColor(accent.red(), accent.green(), accent.blue(), 86)
+            pill_text_color = QColor(theme.ACCENT_HOVER)
+            pill_h = 16.0
+            pill_gap = 5.0
+            # Limita a largura de tags para preservar legibilidade do artista.
+            max_tags_w = min(text_width * 0.56, 220.0)
+            artist_max_w = max(48.0, text_width - max_tags_w - 8.0)
+            natural_artist_w = artist_metrics.horizontalAdvance(artist_name)
+            artist_draw_w = min(natural_artist_w, artist_max_w)
+            artist_text = artist_metrics.elidedText(artist_name, Qt.TextElideMode.ElideRight, artist_max_w)
+            painter.drawText(QPointF(text_x, artist_baseline), artist_text)
+
+            chip_x = text_x + artist_draw_w + 8.0
+            chip_y = block_top + title_metrics.height() + 1.0 + (artist_metrics.height() - pill_h) / 2.0
+            right_limit = text_x + text_width
+            shown = 0
+            for idx, tag_name in enumerate(tags):
+                remaining = len(tags) - idx
+                label = tag_metrics.elidedText(tag_name, Qt.TextElideMode.ElideRight, 92.0)
+                pill_w = tag_metrics.horizontalAdvance(label) + 12.0
+                if chip_x + pill_w > right_limit:
+                    if remaining > 0 and shown > 0:
+                        overflow_label = f"+{remaining}"
+                        ov_w = tag_metrics.horizontalAdvance(overflow_label) + 10.0
+                        if chip_x + ov_w <= right_limit:
+                            ov_rect = QRectF(chip_x, chip_y, ov_w, pill_h)
+                            painter.setPen(QPen(pill_border, 1.0))
+                            painter.setBrush(pill_fill)
+                            painter.drawRoundedRect(ov_rect, pill_h / 2, pill_h / 2)
+                            painter.setFont(tag_font)
+                            painter.setPen(pill_text_color)
+                            painter.drawText(ov_rect, int(Qt.AlignmentFlag.AlignCenter), overflow_label)
+                    break
+                pill_rect = QRectF(chip_x, chip_y, pill_w, pill_h)
+                painter.setPen(QPen(pill_border, 1.0))
+                painter.setBrush(pill_fill)
+                painter.drawRoundedRect(pill_rect, pill_h / 2, pill_h / 2)
+                painter.setFont(tag_font)
+                painter.setPen(pill_text_color)
+                painter.drawText(pill_rect, int(Qt.AlignmentFlag.AlignCenter), label)
+                chip_x += pill_w + pill_gap
+                shown += 1
+        else:
+            artist_text = artist_metrics.elidedText(artist_name, Qt.TextElideMode.ElideRight, text_width)
+            painter.drawText(QPointF(text_x, artist_baseline), artist_text)
 
         # -- álbum -----------------------------------------------------------
         if cols["album_shown"]:
@@ -886,13 +941,26 @@ class LibraryPage(QWidget):
         if self._tag_filter and self._tag_filter not in valid_ids:
             self._tag_filter = ""
             reset = True
+        self._sync_tag_display()
         self._rebuild_tag_combo()
         self._apply_filters(keep_scroll=not reset)
 
     def set_track_tags(self, track_tags: dict[str, set[str]]) -> None:
         self._track_tags = {key: set(ids) for key, ids in track_tags.items()}
+        self._sync_tag_display()
         self._rebuild_tag_combo()
         self._apply_filters(keep_scroll=True)
+
+    def _sync_tag_display(self) -> None:
+        labels: dict[str, list[str]] = {}
+        ordered = [(item["id"], item["name"]) for item in self._tags]
+        for key, ids in self._track_tags.items():
+            names = [name for tag_id, name in ordered if tag_id in ids]
+            if names:
+                labels[key] = names
+        self._delegate.tag_labels = labels
+        self._model.tag_labels = labels
+        self._list.refresh()
 
     def set_tag_filter(self, tag_id: str | None) -> None:
         target = tag_id or ""
