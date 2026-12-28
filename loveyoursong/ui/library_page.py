@@ -24,7 +24,6 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainte
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
-    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -39,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.albums import AlbumGroup, group_tracks_by_album
+from ..core.appearance import is_valid_hex_color
 from ..core.library import Track
 from ..core.store import normalize_key
 from ..core.util import format_time, format_total_time, natural_key, normalize_text
@@ -138,6 +138,7 @@ class TrackDelegate(QStyledItemDelegate):
         self.favorites: set[str] = set()
         self.lrc_states: dict[str, str] = {}
         self.tag_labels: dict[str, list[str]] = {}
+        self.tag_items: dict[str, list[tuple[str, str]]] = {}
         self.playing_key = ""
         self.playing = False
         self.phase = 0.0
@@ -228,14 +229,10 @@ class TrackDelegate(QStyledItemDelegate):
         painter.setFont(artist_font)
         painter.setPen(QColor("#D6B589") if is_playing_row else QColor(theme.MUTED))
         artist_baseline = block_top + title_metrics.height() + 1.0 + artist_metrics.ascent()
-        tags = self.tag_labels.get(key) or ()
+        tags = self.tag_items.get(key) or ()
         if tags:
             tag_font = theme.fonts().ui_font(9.5, 600)
             tag_metrics = QFontMetricsF(tag_font)
-            accent = QColor(theme.ACCENT)
-            pill_fill = QColor(accent.red(), accent.green(), accent.blue(), 30)
-            pill_border = QColor(accent.red(), accent.green(), accent.blue(), 86)
-            pill_text_color = QColor(theme.ACCENT_HOVER)
             pill_h = 16.0
             pill_gap = 5.0
             # Limita a largura de tags para preservar legibilidade do artista.
@@ -250,8 +247,13 @@ class TrackDelegate(QStyledItemDelegate):
             chip_y = block_top + title_metrics.height() + 1.0 + (artist_metrics.height() - pill_h) / 2.0
             right_limit = text_x + text_width
             shown = 0
-            for idx, tag_name in enumerate(tags):
+            for idx, (tag_name, tag_color_hex) in enumerate(tags):
                 remaining = len(tags) - idx
+                base_hex = tag_color_hex or theme.ACCENT
+                base_color = QColor(base_hex)
+                pill_fill = QColor(base_color.red(), base_color.green(), base_color.blue(), 30)
+                pill_border = QColor(base_color.red(), base_color.green(), base_color.blue(), 86)
+                pill_text_color = QColor(theme.ACCENT_HOVER) if not tag_color_hex else base_color.lighter(118)
                 label = tag_metrics.elidedText(tag_name, Qt.TextElideMode.ElideRight, 92.0)
                 pill_w = tag_metrics.horizontalAdvance(label) + 12.0
                 if chip_x + pill_w > right_limit:
@@ -260,11 +262,12 @@ class TrackDelegate(QStyledItemDelegate):
                         ov_w = tag_metrics.horizontalAdvance(overflow_label) + 10.0
                         if chip_x + ov_w <= right_limit:
                             ov_rect = QRectF(chip_x, chip_y, ov_w, pill_h)
-                            painter.setPen(QPen(pill_border, 1.0))
-                            painter.setBrush(pill_fill)
+                            ov_accent = QColor(theme.ACCENT)
+                            painter.setPen(QPen(QColor(ov_accent.red(), ov_accent.green(), ov_accent.blue(), 86), 1.0))
+                            painter.setBrush(QColor(ov_accent.red(), ov_accent.green(), ov_accent.blue(), 30))
                             painter.drawRoundedRect(ov_rect, pill_h / 2, pill_h / 2)
                             painter.setFont(tag_font)
-                            painter.setPen(pill_text_color)
+                            painter.setPen(QColor(theme.ACCENT_HOVER))
                             painter.drawText(ov_rect, int(Qt.AlignmentFlag.AlignCenter), overflow_label)
                     break
                 pill_rect = QRectF(chip_x, chip_y, pill_w, pill_h)
@@ -786,23 +789,24 @@ class LibraryPage(QWidget):
             self._chips[mode] = chip
             chips.addWidget(chip)
         self._chips["all"].setChecked(True)
-        self._tag_combo = QComboBox(content)
-        self._tag_combo.setObjectName("tagFilterCombo")
-        self._tag_combo.setFixedHeight(32)
-        self._tag_combo.setMinimumWidth(150)
-        self._tag_combo.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._tag_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._tag_combo.setToolTip("Filtrar músicas por tag")
-        self._tag_combo.addItem("Todas as tags", "")
-        self._tag_combo.setVisible(False)
-        self._tag_combo.currentIndexChanged.connect(self._on_tag_combo_changed)
-        chips.addWidget(self._tag_combo)
         self._filter_hint = QLabel("", content)
         self._filter_hint.setFont(theme.fonts().ui_font(11, 500))
         self._filter_hint.setStyleSheet(f"color: {theme.FAINT};")
         chips.addWidget(self._filter_hint)
         chips.addStretch(1)
         layout.addLayout(chips)
+
+        # Barra de tags: chips no mesmo formato dos filtros acima.
+        self._tag_bar = QWidget(content)
+        self._tag_bar.setObjectName("tagFilterBar")
+        self._tag_bar_layout = QHBoxLayout(self._tag_bar)
+        self._tag_bar_layout.setContentsMargins(0, 8, 0, 0)
+        self._tag_bar_layout.setSpacing(8)
+        self._tag_chip_group = QButtonGroup(self)
+        self._tag_chip_group.setExclusive(True)
+        self._tag_chips: dict[str, QPushButton] = {}
+        self._tag_bar.setVisible(False)
+        layout.addWidget(self._tag_bar)
 
         # Barra da pasta: chip da pasta + alternância Faixas / Álbuns.
         self._folder_bar = QWidget(content)
@@ -927,38 +931,46 @@ class LibraryPage(QWidget):
     # -- API ---------------------------------------------------------------
     def set_tracks(self, tracks: list[Track]) -> None:
         self._all_tracks = list(tracks)
-        self._rebuild_tag_combo()
+        self._rebuild_tag_chips()
         self._apply_filters()
 
     def set_tags(self, tags: list[dict]) -> None:
-        self._tags = [
-            {"id": str(item["id"]), "name": str(item["name"])}
-            for item in tags
-            if isinstance(item, dict) and item.get("id") and item.get("name")
-        ]
+        cleaned: list[dict] = []
+        for item in tags:
+            if not isinstance(item, dict) or not item.get("id") or not item.get("name"):
+                continue
+            entry: dict = {"id": str(item["id"]), "name": str(item["name"])}
+            raw_color = str(item.get("color", "") or "").strip().upper()
+            if is_valid_hex_color(raw_color):
+                entry["color"] = raw_color
+            cleaned.append(entry)
+        self._tags = cleaned
         valid_ids = {item["id"] for item in self._tags}
         reset = False
         if self._tag_filter and self._tag_filter not in valid_ids:
             self._tag_filter = ""
             reset = True
         self._sync_tag_display()
-        self._rebuild_tag_combo()
+        self._rebuild_tag_chips()
         self._apply_filters(keep_scroll=not reset)
 
     def set_track_tags(self, track_tags: dict[str, set[str]]) -> None:
         self._track_tags = {key: set(ids) for key, ids in track_tags.items()}
         self._sync_tag_display()
-        self._rebuild_tag_combo()
+        self._rebuild_tag_chips()
         self._apply_filters(keep_scroll=True)
 
     def _sync_tag_display(self) -> None:
         labels: dict[str, list[str]] = {}
-        ordered = [(item["id"], item["name"]) for item in self._tags]
+        items: dict[str, list[tuple[str, str]]] = {}
+        ordered = [(item["id"], item["name"], item.get("color", "")) for item in self._tags]
         for key, ids in self._track_tags.items():
-            names = [name for tag_id, name in ordered if tag_id in ids]
-            if names:
-                labels[key] = names
+            matched = [(name, color) for tag_id, name, color in ordered if tag_id in ids]
+            if matched:
+                items[key] = matched
+                labels[key] = [name for name, _color in matched]
         self._delegate.tag_labels = labels
+        self._delegate.tag_items = items
         self._model.tag_labels = labels
         self._list.refresh()
 
@@ -968,44 +980,103 @@ class LibraryPage(QWidget):
         if target and target not in valid_ids:
             target = ""
         self._tag_filter = target
-        index = self._tag_combo.findData(target)
-        self._tag_combo.blockSignals(True)
-        self._tag_combo.setCurrentIndex(max(0, index))
-        self._tag_combo.blockSignals(False)
+        for key, chip in self._tag_chips.items():
+            chip.blockSignals(True)
+            chip.setChecked(key == target)
+            chip.blockSignals(False)
         self._apply_filters()
         self.tagFilterChanged.emit(target)
 
     def current_tag_filter(self) -> str:
         return self._tag_filter
 
-    def _rebuild_tag_combo(self) -> None:
+    @staticmethod
+    def _tag_chip_stylesheet(color_hex: str) -> str:
+        base = QColor(color_hex)
+        hover = base.lighter(112).name().upper()
+        luminance = 0.299 * base.red() + 0.587 * base.green() + 0.114 * base.blue()
+        ink = "#1B1305" if luminance >= 140 else "#FFFFFF"
+        return (
+            f"QPushButton {{ background-color: {theme.FIELD}; border: 1px solid {theme.BORDER};"
+            f" color: {theme.MUTED}; border-radius: 16px; padding: 6px 14px; font-size: 12px; font-weight: 600; }}"
+            f"QPushButton:hover {{ color: {theme.TEXT}; border: 1px solid {color_hex}; }}"
+            f"QPushButton:checked {{ background-color: {color_hex}; border: 1px solid {color_hex};"
+            f" color: {ink}; font-weight: 700; }}"
+            f"QPushButton:checked:hover {{ background-color: {hover}; border: 1px solid {hover};"
+            f" color: {ink}; }}"
+        )
+
+    def _clear_tag_chips(self) -> None:
+        for chip in self._tag_chip_group.buttons():
+            self._tag_chip_group.removeButton(chip)
+        while self._tag_bar_layout.count():
+            item = self._tag_bar_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+        self._tag_chips = {}
+
+    def _rebuild_tag_chips(self) -> None:
+        self._clear_tag_chips()
+        if not self._tags:
+            self._tag_bar.setVisible(False)
+            return
         counts: dict[str, int] = {}
         for track in self._all_tracks:
             key = normalize_key(track.path)
             for tag_id in self._track_tags.get(key, ()):
                 counts[tag_id] = counts.get(tag_id, 0) + 1
-        self._tag_combo.blockSignals(True)
-        try:
-            self._tag_combo.clear()
-            self._tag_combo.addItem("Todas as tags", "")
-            for tag in self._tags:
-                tag_id = tag["id"]
-                count = counts.get(tag_id, 0)
-                label = f"{tag['name']}  {count}" if count else tag["name"]
-                self._tag_combo.addItem(label, tag_id)
-            index = self._tag_combo.findData(self._tag_filter)
-            self._tag_combo.setCurrentIndex(max(0, index))
-        finally:
-            self._tag_combo.blockSignals(False)
-        self._tag_combo.setVisible(bool(self._tags))
 
-    def _on_tag_combo_changed(self, _index: int) -> None:
-        value = str(self._tag_combo.currentData() or "")
-        if value == self._tag_filter:
+        all_chip = QPushButton("Todas as tags", self._tag_bar)
+        all_chip.setProperty("variant", "chip")
+        all_chip.setCheckable(True)
+        all_chip.setCursor(Qt.CursorShape.PointingHandCursor)
+        all_chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        all_chip.setFixedHeight(32)
+        all_chip.setChecked(not self._tag_filter)
+        all_chip.clicked.connect(lambda checked=False: self.set_tag_filter(""))
+        self._tag_chip_group.addButton(all_chip)
+        self._tag_chips[""] = all_chip
+        self._tag_bar_layout.addWidget(all_chip)
+
+        for tag in self._tags:
+            tag_id = tag["id"]
+            count = counts.get(tag_id, 0)
+            label = f"{tag['name']}  {count}" if count else tag["name"]
+            chip = QPushButton(label, self._tag_bar)
+            chip.setProperty("variant", "chip")
+            chip.setCheckable(True)
+            chip.setCursor(Qt.CursorShape.PointingHandCursor)
+            chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            chip.setFixedHeight(32)
+            chip.setToolTip(f"Filtrar músicas com a tag “{tag['name']}”")
+            custom_color = tag.get("color", "")
+            is_checked = tag_id == self._tag_filter
+            icon_color = (
+                ("#1B1305" if (0.299 * QColor(custom_color or theme.ACCENT).red() + 0.587 * QColor(custom_color or theme.ACCENT).green() + 0.114 * QColor(custom_color or theme.ACCENT).blue()) >= 140 else "#FFFFFF")
+                if is_checked
+                else (custom_color or theme.ACCENT)
+            )
+            chip.setIcon(icons.icon("tag", icon_color, 12))
+            if custom_color:
+                chip.setStyleSheet(self._tag_chip_stylesheet(custom_color))
+            chip.setChecked(is_checked)
+            chip.clicked.connect(lambda checked=False, tid=tag_id: self._on_tag_chip_clicked(tid))
+            self._tag_chip_group.addButton(chip)
+            self._tag_chips[tag_id] = chip
+            self._tag_bar_layout.addWidget(chip)
+
+        self._tag_bar_layout.addStretch(1)
+        self._tag_bar.setVisible(True)
+
+    def _on_tag_chip_clicked(self, tag_id: str) -> None:
+        if tag_id == self._tag_filter:
+            self.set_tag_filter("")
             return
-        self._tag_filter = value
-        self._apply_filters()
-        self.tagFilterChanged.emit(value)
+        self.set_tag_filter(tag_id)
+        self._rebuild_tag_chips()
 
     def set_favorite_keys(self, keys: set[str]) -> None:
         self._favorites = set(keys)
@@ -1146,6 +1217,7 @@ class LibraryPage(QWidget):
         self._add_button.setIcon(icons.icon("folder-plus", theme.ACCENT_INK, 15))
         self._empty.apply_appearance()
         self._album_detail.apply_appearance()
+        self._rebuild_tag_chips()
         self._sync_view_toggle()
         self._list.refresh()
         self._album_grid.update()
@@ -1402,8 +1474,12 @@ class LibraryPage(QWidget):
         return self._search
 
     @property
-    def tag_filter_combo(self) -> QComboBox:
-        return self._tag_combo
+    def tag_filter_bar(self) -> QWidget:
+        return self._tag_bar
+
+    @property
+    def tag_chips(self) -> dict[str, QPushButton]:
+        return dict(self._tag_chips)
 
     @property
     def track_list(self) -> TrackListView:
