@@ -257,12 +257,15 @@ class AppearancePreview(QWidget):
         height = float(self.height())
         painter.fillRect(QRectF(0, 0, width, height), QColor(0, 0, 0, 0))
 
-        # Moldura interna com o mesmo clima azul-noite do app.
+        # Moldura interna refletindo o fundo e a borda escolhidos para o app.
+        s = self._settings
         frame = QRectF(1, 1, width - 2, height - 2)
         bg = QLinearGradient(0, 0, 0, height)
-        bg.setColorAt(0.0, QColor("#0D182A"))
-        bg.setColorAt(1.0, QColor("#080E19"))
-        painter.setPen(QPen(QColor(255, 255, 255, 18), 1.0))
+        bg_base = QColor(s.get("app_bg", DEFAULT_APPEARANCE["app_bg"]))
+        surface = QColor(s.get("app_surface", DEFAULT_APPEARANCE["app_surface"]))
+        bg.setColorAt(0.0, surface if bg_base.name().upper() != "#090E19" else QColor("#0D182A"))
+        bg.setColorAt(1.0, bg_base if bg_base.name().upper() != "#090E19" else QColor("#080E19"))
+        painter.setPen(QPen(QColor(s.get("app_border", DEFAULT_APPEARANCE["app_border"])), 1.0))
         painter.setBrush(bg)
         painter.drawRoundedRect(frame, 15, 15)
 
@@ -688,6 +691,42 @@ class AppearanceDialog(QDialog):
         self._color_fields["accent"] = accent_field
         accent_layout.addWidget(accent_field)
         layout.addWidget(accent_card)
+
+        app_colors_card, app_colors_layout = _card(content)
+        app_colors_layout.addWidget(_label("Cores gerais do app", size=13, weight=700, color=theme.TEXT))
+        app_colors_layout.addWidget(
+            _label(
+                "Personalize fundos, superfícies, bordas, textos e destaques de todo o aplicativo.",
+                size=11,
+                color=theme.MUTED,
+            )
+        )
+        app_grid = QGridLayout()
+        app_grid.setContentsMargins(0, 1, 0, 0)
+        app_grid.setHorizontalSpacing(14)
+        app_grid.setVerticalSpacing(10)
+        app_color_specs = (
+            ("app_bg", "Fundo principal"),
+            ("app_sidebar_bg", "Barra lateral e player"),
+            ("app_surface", "Cartões e superfícies"),
+            ("app_field_bg", "Campos e filtros"),
+            ("app_border", "Bordas e linhas"),
+            ("app_text", "Texto principal"),
+            ("app_text_soft", "Texto suave"),
+            ("app_muted", "Texto secundário"),
+            ("app_faint", "Texto discreto"),
+            ("app_mint", "Destaque LRC / menta"),
+            ("app_danger", "Alerta / erro"),
+        )
+        for index, (key, title) in enumerate(app_color_specs):
+            field = ColorField(title, self._current[key], app_colors_card)
+            field.changed.connect(lambda value, k=key: self._on_color_changed(k, value))
+            self._color_fields[key] = field
+            app_grid.addWidget(field, index // 2, index % 2)
+        app_grid.setColumnStretch(0, 1)
+        app_grid.setColumnStretch(1, 1)
+        app_colors_layout.addLayout(app_grid)
+        layout.addWidget(app_colors_card)
         layout.addStretch(1)
         return self._scroll_page(content)
 
