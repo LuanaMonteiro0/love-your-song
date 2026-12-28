@@ -162,6 +162,12 @@ def test_android_features_in_main_window(tmp_path: Path) -> None:
     assert img.height() == POSTER_H
 
     win._lyrics = parse_lrc_text("[00:01.00]Linha 1\n[00:04.00]Linha 2")
+    win.open_queue_dialog()
+    assert win._queue_dialog is not None
+    assert win._queue_dialog._list.count() == len(win.queue.ordered_items())
+    assert win._queue_dialog._list.count() > 0
+    win._queue_dialog.close()
+
     queue_dlg = QueueDialog(win, tracks=[t1, t2], current_path=str(a))
     assert queue_dlg is not None
     audio_dlg = AudioToolsDialog(

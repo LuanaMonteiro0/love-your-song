@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -42,8 +42,13 @@ class _QueueListWidget(QListWidget):
 
     def dropEvent(self, event) -> None:  # noqa: N802
         super().dropEvent(event)
-        paths = [self.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.count())]
-        self.reordered.emit(paths)
+        paths = [
+            str(self.item(i).data(Qt.ItemDataRole.UserRole))
+            for i in range(self.count())
+            if self.item(i) is not None and self.item(i).data(Qt.ItemDataRole.UserRole)
+        ]
+        # Adia a reconstrução para fora do dropEvent interno do Qt.
+        QTimer.singleShot(0, lambda order=paths: self.reordered.emit(order))
 
 
 class QueueDialog(QDialog):
@@ -185,7 +190,8 @@ class QueueDialog(QDialog):
             rem_btn.clicked.connect(lambda checked=False, p=track.path: self.removeRequested.emit(p))
             row_layout.addWidget(rem_btn)
 
-            item.setSizeHint(row.sizeHint())
+            hint = row.sizeHint()
+            item.setSizeHint(QSize(max(200, hint.width()), max(54, hint.height())))
             self._list.addItem(item)
             self._list.setItemWidget(item, row)
 

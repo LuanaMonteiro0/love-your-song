@@ -2855,8 +2855,8 @@ class MainWindow(QMainWindow):
                 result.append(track)
         return result
 
-    def _refresh_queue_dialog(self) -> None:
-        if self._queue_dialog is None or not self._queue_dialog.isVisible():
+    def _refresh_queue_dialog(self, *, force: bool = False) -> None:
+        if self._queue_dialog is None or (not force and not self._queue_dialog.isVisible()):
             return
         current = self._current_track.path if self._current_track is not None else ""
         self._queue_dialog.set_queue(self._queue_tracks(), current_path=current)
@@ -2869,7 +2869,7 @@ class MainWindow(QMainWindow):
             dialog.moveRequested.connect(self._on_queue_move)
             dialog.reordered.connect(self._on_queue_reordered)
             self._queue_dialog = dialog
-        self._refresh_queue_dialog()
+        self._refresh_queue_dialog(force=True)
         self._queue_dialog.show()
         self._queue_dialog.raise_()
         self._queue_dialog.activateWindow()
