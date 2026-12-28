@@ -675,6 +675,30 @@ class LibraryEmptyState(QWidget):
             self._subtitle.setText(self._loading_text(done, total))
 
 
+class _TagFilterCombo(QComboBox):
+    """QComboBox com seta SVG nítida no lugar do triângulo CSS do Qt."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._arrow_color = theme.MUTED
+
+    def set_arrow_color(self, color: str) -> None:
+        self._arrow_color = color
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        size = 13
+        pixmap = icons.pixmap("chevron-down", self._arrow_color, size)
+        x = self.width() - size - 11
+        y = (self.height() - size) / 2.0
+        painter.drawPixmap(QRectF(x, y, size, size), pixmap, QRectF(pixmap.rect()))
+        painter.end()
+
+
 class LibraryPage(QWidget):
     playRequested = Signal(str)
     playContextRequested = Signal(str, list)
@@ -790,7 +814,7 @@ class LibraryPage(QWidget):
             self._chips[mode] = chip
             chips.addWidget(chip)
         self._chips["all"].setChecked(True)
-        self._tag_combo = QComboBox(content)
+        self._tag_combo = _TagFilterCombo(content)
         self._tag_combo.setObjectName("tagFilterCombo")
         self._tag_combo.setFixedHeight(32)
         self._tag_combo.setMinimumWidth(148)
@@ -1011,6 +1035,7 @@ class LibraryPage(QWidget):
             hover_border = theme.BORDER_STRONG
             fg = theme.MUTED
             weight = 600
+        self._tag_combo.set_arrow_color(fg)
         self._tag_combo.setStyleSheet(
             f"QComboBox#tagFilterCombo {{"
             f" background-color: {bg}; border: 1px solid {border}; color: {fg};"
@@ -1022,11 +1047,9 @@ class LibraryPage(QWidget):
             f" border-color: {active_color or theme.ACCENT}; }}"
             f"QComboBox#tagFilterCombo::drop-down {{"
             f" subcontrol-origin: padding; subcontrol-position: center right;"
-            f" width: 22px; border: none; background: transparent; }}"
+            f" width: 24px; border: none; background: transparent; }}"
             f"QComboBox#tagFilterCombo::down-arrow {{"
-            f" width: 0px; height: 0px;"
-            f" border-left: 4px solid transparent; border-right: 4px solid transparent;"
-            f" border-top: 5px solid {fg}; margin-right: 8px; }}"
+            f" image: none; width: 0px; height: 0px; border: none; }}"
             f"QComboBox#tagFilterCombo QAbstractItemView {{"
             f" background-color: {theme.SURFACE}; border: 1px solid {theme.BORDER_STRONG};"
             f" border-radius: 10px; color: {theme.TEXT_SOFT}; padding: 4px; outline: none;"
