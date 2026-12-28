@@ -444,11 +444,8 @@ class AppearanceDialog(QDialog):
         self._loading = False
         self._current = sanitize_appearance(settings if settings is not None else theme.appearance())
         self._result = copy.deepcopy(self._current)
-        self._tags: list[dict] = [
-            {"id": str(item["id"]), "name": str(item["name"])}
-            for item in (tags or [])
-            if isinstance(item, dict) and item.get("id") and item.get("name")
-        ]
+        self._tags: list[dict] = self._sanitize_tag_list(tags or [])
+        self._new_tag_color = theme.ACCENT
         self._color_fields: dict[str, ColorField] = {}
         self._sliders: dict[str, LabeledSlider] = {}
 
@@ -872,6 +869,15 @@ class AppearanceDialog(QDialog):
         self._tag_input.setFixedHeight(36)
         self._tag_input.installEventFilter(self)
         row.addWidget(self._tag_input, 1)
+        self._new_tag_color_button = QPushButton(create_card)
+        self._new_tag_color_button.setObjectName("newTagColorButton")
+        self._new_tag_color_button.setFixedSize(36, 36)
+        self._new_tag_color_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._new_tag_color_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._new_tag_color_button.setToolTip("Escolher cor da nova tag")
+        self._new_tag_color_button.clicked.connect(self._choose_new_tag_color)
+        self._paint_tag_swatch(self._new_tag_color_button, self._new_tag_color, radius=10)
+        row.addWidget(self._new_tag_color_button)
         self._add_tag_button = QPushButton("Criar tag", create_card)
         self._add_tag_button.setObjectName("createTagButton")
         self._add_tag_button.setProperty("variant", "primary")
@@ -926,8 +932,9 @@ class AppearanceDialog(QDialog):
             row_layout = QHBoxLayout(row_frame)
             row_layout.setContentsMargins(12, 7, 8, 7)
             row_layout.setSpacing(8)
+            tag_color = tag.get("color") or theme.ACCENT
             icon_label = QLabel(row_frame)
-            icon_label.setPixmap(icons.pixmap("tag", theme.ACCENT, 14))
+            icon_label.setPixmap(icons.pixmap("tag", tag_color, 14))
             icon_label.setFixedSize(16, 16)
             icon_label.setStyleSheet("border: none; background: transparent;")
             row_layout.addWidget(icon_label)
@@ -935,6 +942,16 @@ class AppearanceDialog(QDialog):
             name_label.setFont(theme.fonts().ui_font(12, 600))
             name_label.setStyleSheet(f"color: {theme.TEXT}; border: none; background: transparent;")
             row_layout.addWidget(name_label, 1)
+            color_button = QPushButton(row_frame)
+            color_button.setFixedSize(28, 28)
+            color_button.setCursor(Qt.CursorShape.PointingHandCursor)
+            color_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            color_button.setToolTip(f"Alterar cor da tag “{tag['name']}” ({tag_color})")
+            self._paint_tag_swatch(color_button, tag_color, radius=8)
+            color_button.clicked.connect(
+                lambda checked=False, tid=tag["id"], current=tag_color: self._choose_tag_color(tid, current)
+            )
+            row_layout.addWidget(color_button)
             remove_button = QPushButton("Excluir", row_frame)
             remove_button.setProperty("variant", "soft")
             remove_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -952,8 +969,39 @@ class AppearanceDialog(QDialog):
         self._tag_feedback.setText(message)
         self._tag_feedback.setVisible(bool(message))
 
+    @staticmethod
+    def _sanitize_tag_list(tags: list[dict]) -> list[dict]:
+        cleaned: list[dict] = []
+        for item in tags:
+            if not isinstance(item, dict) or not item.get("id") or not item.get("name"):
+                continue
+            entry: dict = {"id": str(item["id"]), "name": str(item["name"])}
+            raw_color = str(item.get("color", "") or "").strip().upper()
+            if is_valid_hex_color(raw_color):
+                entry["color"] = raw_color
+            cleaned.append(entry)
+        return cleaned
+
+    @staticmethod
+    def _paint_tag_swatch(button: QPushButton, color_hex: str, *, radius: int = 8) -> None:
+        button.setStyleSheet(
+            f"QPushButton {{ background-color: {color_hex}; border: 2px solid #40577A; border-radius: {radius}px; }}"
+            f"QPushButton:hover {{ border: 2px solid {theme.TEXT}; }}"
+        )
+
+    def _choose_new_tag_color(self) -> None:
+        chosen = QColorDialog.getColor(QColor(self._new_tag_color), self, "Escolher cor da nova tag")
+        if chosen.isValid():
+            self._new_tag_color = chosen.name().upper()
+            self._paint_tag_swatch(self._new_tag_color_button, self._new_tag_color, radius=10)
+
+    def _choose_tag_color(self, tag_id: str, current_color: str) -> None:
+        chosen = QColorDialog.getColor(QColor(current_color), self, "Escolher cor da tag")
+        if chosen.isValid():
+            self.set_tag_color(tag_id, chosen.name().upper())
+
     def _on_add_tag_clicked(self) -> None:
-        if self.add_tag(self._tag_input.text()) is not None:
+        if self.add_tag(self._tag_input.text(), color=self._new_tag_color) is not None:
             self._tag_input.clear()
             self._tag_input.setFocus()
 
@@ -961,14 +1009,23 @@ class AppearanceDialog(QDialog):
         return copy.deepcopy(self._tags)
 
     def set_tags(self, tags: list[dict]) -> None:
-        self._tags = [
-            {"id": str(item["id"]), "name": str(item["name"])}
-            for item in (tags or [])
-            if isinstance(item, dict) and item.get("id") and item.get("name")
-        ]
+        self._tags = self._sanitize_tag_list(tags or [])
         self._rebuild_tags_list()
 
-    def add_tag(self, name: str) -> dict | None:
+    def set_tag_color(self, tag_id: str, color: str) -> bool:
+        candidate = str(color or "").strip().upper()
+        for tag in self._tags:
+            if tag["id"] == tag_id:
+                if is_valid_hex_color(candidate):
+                    tag["color"] = candidate
+                else:
+                    tag.pop("color", None)
+                self._rebuild_tags_list()
+                self._show_tag_feedback("Cor da tag atualizada. Clique em Aplicar para salvar.", error=False)
+                return True
+        return False
+
+    def add_tag(self, name: str, color: str = "") -> dict | None:
         cleaned = " ".join(str(name).strip().split())[:40]
         if not cleaned:
             self._show_tag_feedback("Digite um nome para a tag.")
@@ -977,7 +1034,10 @@ class AppearanceDialog(QDialog):
         if any(normalize_text(item["name"]) == key for item in self._tags):
             self._show_tag_feedback("Já existe uma tag com esse nome.")
             return None
-        tag = {"id": uuid.uuid4().hex, "name": cleaned}
+        tag: dict = {"id": uuid.uuid4().hex, "name": cleaned}
+        candidate = str(color or "").strip().upper()
+        if is_valid_hex_color(candidate):
+            tag["color"] = candidate
         self._tags.append(tag)
         self._rebuild_tags_list()
         self._show_tag_feedback(f"Tag “{cleaned}” adicionada. Clique em Aplicar para salvar.", error=False)
