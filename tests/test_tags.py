@@ -69,8 +69,8 @@ def test_settings_dialog_creates_validates_and_removes_tags(qapp) -> None:
 def test_tag_association_context_menu_and_library_filter(qapp, tmp_path: Path) -> None:
     window, store, tracks = _make_window(tmp_path)
     try:
-        combo = window.library_page.tag_filter_combo
-        assert combo.isHidden()
+        tag_bar = window.library_page.tag_filter_bar
+        assert tag_bar.isHidden()
 
         # Sem tags ainda, o submenu de contexto indica que não há tags criadas.
         menu, actions = window._build_track_menu(tracks[0])
@@ -78,11 +78,13 @@ def test_tag_association_context_menu_and_library_filter(qapp, tmp_path: Path) -
         assert not any(key.startswith("toggle_tag:") for key in actions)
         menu.deleteLater()
 
-        # Cria duas tags e confirma que o seletor aparece na biblioteca.
-        chill = window.create_tag("Chill")
-        treino = window.create_tag("Treino")
+        # Cria duas tags com cores e confirma que a barra de chips aparece na biblioteca.
+        chill = window.create_tag("Chill", color="#5AD8B5")
+        treino = window.create_tag("Treino", color="#FF7B7B")
         assert chill is not None and treino is not None
-        assert not combo.isHidden()
+        assert not tag_bar.isHidden()
+        assert set(window.library_page.tag_chips) == {"", chill["id"], treino["id"]}
+        assert window.library_page.tag_chips[chill["id"]].property("variant") == "chip"
         assert window.library_page.visible_count() == 3
 
         # Associa tags às músicas.
@@ -181,10 +183,11 @@ def test_enter_in_tag_input_adds_multiple_tags_without_closing_dialog(qapp) -> N
 def test_tags_shown_in_library_list_and_now_playing_menu(qapp, tmp_path: Path) -> None:
     window, _store, tracks = _make_window(tmp_path)
     try:
-        chill = window.create_tag("Chill")
-        foco = window.create_tag("Foco")
+        chill = window.create_tag("Chill", color="#5AD8B5")
+        foco = window.create_tag("Foco", color="#7DB7FF")
         assert chill is not None and foco is not None
 
+        assert window.now_page._tags_button.height() >= 34
         window.play_path(tracks[0].path, context=[t.path for t in tracks], autoplay=False)
         assert window.now_page.tag_names() == []
         assert window.now_page._tags_row.isHidden()
@@ -192,15 +195,20 @@ def test_tags_shown_in_library_list_and_now_playing_menu(qapp, tmp_path: Path) -
         window.toggle_track_tag(tracks[0].path, chill["id"])
         window.toggle_track_tag(tracks[0].path, foco["id"])
 
-        # Listagem da biblioteca recebe e expõe os nomes das tags.
+        # Listagem da biblioteca recebe e expõe os nomes e cores das tags.
         key = normalize_key(tracks[0].path)
         assert window.library_page.delegate.tag_labels[key] == ["Chill", "Foco"]
+        assert window.library_page.delegate.tag_items[key] == [
+            ("Chill", "#5AD8B5"),
+            ("Foco", "#7DB7FF"),
+        ]
         index = window.library_page._model.index(0, 0)
         tooltip = window.library_page._model.data(index, Qt.ItemDataRole.ToolTipRole)
         assert "Tags: Chill, Foco" in tooltip
 
-        # Tela "Tocando agora" exibe as tags e oferece menu para editá-las.
+        # Tela "Tocando agora" exibe as tags com cores personalizadas e oferece menu para editá-las.
         assert window.now_page.tag_names() == ["Chill", "Foco"]
+        assert window.now_page._tag_items == [("Chill", "#5AD8B5"), ("Foco", "#7DB7FF")]
         assert not window.now_page._tags_row.isHidden()
         menu, actions = window._build_now_tags_menu()
         assert actions[f"toggle_tag:{chill['id']}"].isChecked() is True
