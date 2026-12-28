@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import uuid
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -550,6 +550,7 @@ class AppearanceDialog(QDialog):
         apply_button.setProperty("variant", "primary")
         apply_button.setCursor(Qt.CursorShape.PointingHandCursor)
         apply_button.setDefault(True)
+        apply_button.setAutoDefault(False)
         apply_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         apply_button.clicked.connect(self._on_apply)
         footer.addWidget(apply_button)
@@ -869,11 +870,12 @@ class AppearanceDialog(QDialog):
         self._tag_input.setMaxLength(40)
         self._tag_input.setPlaceholderText("Ex.: Relax, Treino, Viagem…")
         self._tag_input.setFixedHeight(36)
-        self._tag_input.returnPressed.connect(self._on_add_tag_clicked)
+        self._tag_input.installEventFilter(self)
         row.addWidget(self._tag_input, 1)
         self._add_tag_button = QPushButton("Criar tag", create_card)
         self._add_tag_button.setObjectName("createTagButton")
         self._add_tag_button.setProperty("variant", "primary")
+        self._add_tag_button.setAutoDefault(False)
         self._add_tag_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self._add_tag_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self._add_tag_button.setFixedHeight(36)
@@ -1075,6 +1077,16 @@ class AppearanceDialog(QDialog):
             return
         self._result = self.settings()
         self.accept()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if (
+            watched is getattr(self, "_tag_input", None)
+            and event.type() == QEvent.Type.KeyPress
+            and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        ):
+            self._on_add_tag_clicked()
+            return True
+        return super().eventFilter(watched, event)
 
     def showEvent(self, event) -> None:  # noqa: N802
         super().showEvent(event)
