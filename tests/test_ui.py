@@ -919,9 +919,11 @@ def test_now_playing_location_actions(make_window, library, tmp_path, monkeypatc
     # O menu de botão direito da tela tem as duas ações com os mesmos nomes.
     menu, actions = window._build_location_menu()
     assert [a.text() for a in menu.actions() if not a.isSeparator()] == [
+        "Editar metadados…",
         "Abrir local do arquivo",
         "Copiar local do arquivo",
     ]
+    assert actions["edit_metadata"].text() == "Editar metadados…"
     assert actions["open_location"].text() == "Abrir local do arquivo"
     assert actions["copy_location"].text() == "Copiar local do arquivo"
 
@@ -1000,6 +1002,8 @@ def test_track_context_menu_actions(make_window, tmp_path, library, monkeypatch)
         "Tocar agora",
         "Favoritar",
         "Adicionar à playlist",
+        "Tags",
+        "Editar metadados…",
         "Associar letra .lrc…",
         "Abrir local do arquivo",
         "Copiar local do arquivo",
@@ -1638,6 +1642,8 @@ def test_playlist_add_reorder_remove_and_picker(make_window, tmp_path, library):
     assert labels == [
         "Tocar agora",
         "Favoritar",
+        "Tags",
+        "Editar metadados…",
         "Mover para cima",
         "Mover para baixo",
         "Remover da playlist",

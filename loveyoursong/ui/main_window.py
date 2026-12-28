@@ -24,7 +24,15 @@ from PySide6.QtWidgets import (
 
 from ..core.albums import group_tracks_by_album
 from ..core.appearance import MIN_LAYOUT_HEIGHT, MIN_LAYOUT_WIDTH, sanitize_appearance
-from ..core.library import Track, find_same_music, is_supported_audio, read_track
+from ..core.library import (
+    MetadataFields,
+    MetadataWriteError,
+    Track,
+    find_same_music,
+    is_supported_audio,
+    read_track,
+    write_track_metadata,
+)
 from ..core.lrc import Lyrics, find_sidecar_lrc, load_lyrics, looks_like_lrc
 from ..core.queue import PlayQueue
 from ..core.store import REPEAT_MODES, Store, absolute_path, normalize_key
@@ -36,6 +44,7 @@ from .window_fit import fitted_size
 from .cover import CoverProvider
 from .library_page import LibraryPage
 from .logo import make_app_icon
+from .metadata_dialog import EditMetadataDialog
 from .now_playing import NowPlayingPage
 from .player_bar import PlayerBar
 from .playlist_page import PlaylistNameDialog, PlaylistPage, PlaylistPickerDialog
@@ -196,6 +205,7 @@ class MainWindow(QMainWindow):
         self._now_page.removeLyricsRequested.connect(self.disconnect_lyrics)
         self._now_page.favoriteToggled.connect(self._on_now_favorite)
         self._now_page.addToPlaylistRequested.connect(self._show_add_to_playlist_menu)
+        self._now_page.editMetadataRequested.connect(self._on_now_edit_metadata)
         self._now_page.tagsMenuRequested.connect(self._show_now_tags_menu)
         self._now_page.offsetStepRequested.connect(self.step_lyrics_offset)
         self._now_page.lineActivated.connect(self._on_line_activated)
@@ -1468,6 +1478,9 @@ class MainWindow(QMainWindow):
         )
         tags_menu = menu.addMenu(icons.icon("tag", theme.TEXT_SOFT, 14), "Tags")
         self._fill_tags_menu(tags_menu, actions, track)
+        actions["edit_metadata"] = menu.addAction(
+            icons.icon("edit", theme.TEXT_SOFT, 14), "Editar metadados…"
+        )
         menu.addSeparator()
         actions["move_up"] = menu.addAction(
             icons.icon("chevron-up", theme.TEXT_SOFT if index > 0 else theme.FAINT, 14),
@@ -1507,6 +1520,10 @@ class MainWindow(QMainWindow):
     def _build_location_menu(self) -> tuple[QMenu, dict[str, object]]:
         menu = QMenu(self)
         actions: dict[str, object] = {}
+        actions["edit_metadata"] = menu.addAction(
+            icons.icon("edit", theme.TEXT_SOFT, 14), "Editar metadados…"
+        )
+        menu.addSeparator()
         self._add_location_menu_actions(menu, actions)
         return menu, actions
 
@@ -1530,6 +1547,143 @@ class MainWindow(QMainWindow):
     def _on_now_copy_location(self) -> None:
         if self._current_track is not None:
             self.copy_file_location(self._current_track)
+
+    def _on_now_edit_metadata(self) -> None:
+        if self._current_track is not None:
+            self.edit_track_metadata(self._current_track)
+
+    def edit_track_metadata(self, track: Track) -> bool:
+        """Abre o diálogo de edição de metadados e aplica a alteração no arquivo."""
+        dialog = EditMetadataDialog(track, self)
+        while dialog.exec() == QDialog.DialogCode.Accepted:
+            fields = dialog.fields()
+            updated = self.update_track_metadata(track, fields)
+            if updated is not None:
+                return True
+            dialog.set_error(self._last_metadata_error or "Não foi possível salvar os metadados.")
+        return False
+
+    def update_track_metadata(self, track: Track, fields: MetadataFields) -> Track | None:
+        """Grava título/artista/álbum/nº da faixa no arquivo e atualiza a biblioteca."""
+        self._last_metadata_error = ""
+        target_key = normalize_key(track.path)
+        is_current = (
+            self._current_track is not None
+            and normalize_key(self._current_track.path) == target_key
+        )
+        saved_position = self._position_ms if is_current else 0
+        was_playing = self._playing if is_current else False
+        unloaded = False
+
+        try:
+            try:
+                updated = write_track_metadata(track.path, fields)
+            except MetadataWriteError as exc:
+                if not is_current:
+                    raise
+                message = str(exc)
+                if "permissão" not in message.casefold() and "em uso" not in message.casefold():
+                    raise
+                # No Windows o player pode manter o arquivo travado durante a reprodução.
+                unload = getattr(self._player, "unload", None)
+                if not callable(unload):
+                    raise
+                import time
+
+                from PySide6.QtWidgets import QApplication
+
+                unload()
+                unloaded = True
+                app = QApplication.instance()
+                last_exc: MetadataWriteError = exc
+                updated = None
+                for _attempt in range(10):
+                    if app is not None:
+                        app.processEvents()
+                    try:
+                        updated = write_track_metadata(track.path, fields)
+                        break
+                    except MetadataWriteError as retry_exc:
+                        last_exc = retry_exc
+                        retry_msg = str(retry_exc).casefold()
+                        if "permissão" not in retry_msg and "em uso" not in retry_msg:
+                            raise
+                        time.sleep(0.04)
+                if updated is None:
+                    raise last_exc
+        except MetadataWriteError as exc:
+            self._last_metadata_error = str(exc)
+            if unloaded:
+                self._player.load(track.path)
+                if saved_position > 0:
+                    self._player.seek(saved_position)
+                if was_playing:
+                    self._player.play()
+                self._apply_playing(bool(was_playing and self._player_has_playback()))
+            self._toast.show_message(self._last_metadata_error, "error", 4400)
+            return None
+
+        if unloaded:
+            self._player.load(updated.path)
+            if saved_position > 0:
+                self._player.seek(saved_position)
+            if was_playing:
+                self._player.play()
+
+        self._apply_edited_track(updated)
+        if unloaded:
+            self._apply_position(saved_position)
+            self._apply_playing(bool(was_playing and self._player_has_playback()))
+        self._toast.show_message("Metadados atualizados.", "success", 2800)
+        return updated
+
+    def _apply_edited_track(self, updated: Track) -> None:
+        key = normalize_key(updated.path)
+        cache = dict(self._store.scan_cache)
+        cache[key] = updated.to_dict()
+        self._store.set_scan_cache(cache)
+
+        if key in self._external_tracks:
+            self._external_tracks[key] = updated
+
+        updated_in_library = False
+        new_tracks: list[Track] = []
+        for item in self._tracks:
+            if normalize_key(item.path) == key:
+                new_tracks.append(updated)
+                updated_in_library = True
+            else:
+                new_tracks.append(item)
+        if updated_in_library:
+            new_tracks.sort(key=lambda item: natural_key(item.title or Path(item.path).stem))
+            self._tracks = new_tracks
+            self._tracks_by_key = {normalize_key(item.path): item for item in new_tracks}
+            self._library_page.set_tracks(self._tracks)
+            self._library_page.set_favorite_keys(self._favorites)
+            self._library_page.set_lrc_states(self._lrc_states)
+            self._refresh_library_tags()
+
+        if self._current_track is not None and normalize_key(self._current_track.path) == key:
+            self._current_track = updated
+            favorite = self._store.is_favorite(updated.path)
+            self._now_page.set_track(updated)
+            self._now_page.set_tags(self._track_tag_items(updated.path))
+            self._now_page.set_duration(self._duration_ms or updated.duration_ms)
+            self._now_page.set_favorite(favorite)
+            self._now_page.set_lyrics(
+                self._lyrics,
+                offset_ms=self._offset_ms,
+                can_remove=self._can_remove_lyrics and _lyrics_kind(self._lyrics) != "none",
+            )
+            self._bar.set_track(updated)
+            self._bar.set_favorite(favorite)
+            self._bar.set_lyrics_state(_lyrics_kind(self._lyrics))
+            self._library_page.set_active_track(updated.path, self._playing)
+            self.setWindowTitle(f"{updated.title} · Love Your Song")
+
+        self._refresh_playlist_page(keep_scroll=True)
+        self._refresh_sidebar()
+        self._schedule_save()
 
     def open_file_location(self, track: Track) -> bool:
         candidate = absolute_path(track.path)
@@ -1615,7 +1769,7 @@ class MainWindow(QMainWindow):
             self.toggle_track_tag(track.path, key.split(":", 1)[1])
         elif key == "manage_tags":
             self.open_appearance_settings(section="tags")
-        elif key in ("associate", "disconnect", "open_location", "copy_location"):
+        elif key in ("edit_metadata", "associate", "disconnect", "open_location", "copy_location"):
             self._handle_track_context_choice(track, key)
 
     def _build_add_to_playlist_menu(self) -> tuple[QMenu, dict[str, object]]:
@@ -2158,6 +2312,9 @@ class MainWindow(QMainWindow):
         self._fill_add_to_playlist_menu(playlist_menu, actions)
         tags_menu = menu.addMenu(icons.icon("tag", theme.TEXT_SOFT, 14), "Tags")
         self._fill_tags_menu(tags_menu, actions, track)
+        actions["edit_metadata"] = menu.addAction(
+            icons.icon("edit", theme.TEXT_SOFT, 14), "Editar metadados…"
+        )
         menu.addSeparator()
         actions["associate"] = menu.addAction(icons.icon("link", theme.TEXT_SOFT, 14), "Associar letra .lrc…")
         if has_manual:
@@ -2205,6 +2362,9 @@ class MainWindow(QMainWindow):
             return
         if key == "favorite":
             self.toggle_favorite(track.path)
+            return
+        if key == "edit_metadata":
+            self.edit_track_metadata(track)
             return
         if key == "associate":
             is_current = (

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import base64
 import os
+import shutil
+import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -29,12 +31,32 @@ AUDIO_EXTENSIONS: tuple[str, ...] = (
     ".wma",
 )
 _AUDIO_SET = frozenset(AUDIO_EXTENSIONS)
+METADATA_EDIT_EXTENSIONS: frozenset[str] = frozenset(
+    {".mp3", ".flac", ".m4a", ".mp4", ".alac", ".ogg", ".opus"}
+)
+METADATA_SUPPORTED_HINT = (
+    "Formatos suportados para edição: MP3, FLAC, M4A/MP4, OGG e OPUS."
+)
 FOLDER_COVER_NAMES: tuple[str, ...] = ("cover", "folder", "front", "album", "capa")
 _FOLDER_COVER_EXTENSIONS: tuple[str, ...] = (".jpg", ".jpeg", ".png", ".webp")
 _SCAN_WORKERS = 2
 _ID3_TEXT_FRAMES = ("TIT2", "TPE1", "TALB", "TRCK")
 _ID3_SELECTED_FRAMES: dict | None = None
 _ID3_COVER_FRAMES: dict | None = None
+
+
+@dataclass(frozen=True)
+class MetadataFields:
+    """Campos editáveis das etiquetas de uma faixa."""
+
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+    track_no: int = 0
+
+
+class MetadataWriteError(Exception):
+    """Erro ao gravar metadados em um arquivo de áudio."""
 
 
 @dataclass(frozen=True)
@@ -570,3 +592,245 @@ def scan_folders(
         reused_count=reused_count,
         missing_files=missing_files,
     )
+
+
+def _looks_like_flac(file_path: Path) -> bool:
+    try:
+        with file_path.open("rb") as handle:
+            return handle.read(4) == b"fLaC"
+    except OSError:
+        return False
+
+
+def _looks_like_ogg(file_path: Path) -> bool:
+    try:
+        with file_path.open("rb") as handle:
+            return handle.read(4) == b"OggS"
+    except OSError:
+        return False
+
+
+def is_metadata_editable(path: str | Path) -> bool:
+    """Indica se o formato do arquivo suporta edição segura de metadados."""
+    file_path = Path(path)
+    if file_path.suffix.casefold() in METADATA_EDIT_EXTENSIONS:
+        return True
+    if not file_path.is_file():
+        return False
+    return (
+        _looks_like_flac(file_path)
+        or _looks_like_ogg(file_path)
+        or _looks_like_mp4_container(file_path)
+        or _looks_like_mpeg_audio(file_path)
+    )
+
+
+def _parse_total_tracks_text(raw: str) -> int:
+    if "/" not in raw:
+        return 0
+    _, _, tail = raw.partition("/")
+    digits = ""
+    for char in tail.strip():
+        if char.isdigit():
+            digits += char
+        else:
+            break
+    return int(digits) if digits else 0
+
+
+def _write_mp3_tags(file_path: Path, fields: MetadataFields) -> None:
+    from mutagen.id3 import ID3, ID3NoHeaderError, TALB, TIT2, TPE1, TRCK
+
+    try:
+        tags = ID3(str(file_path))
+    except ID3NoHeaderError:
+        tags = ID3()
+    except Exception as exc:
+        raise MetadataWriteError(f"Etiqueta ID3 inválida ou incompleta: {exc}") from exc
+
+    version = getattr(tags, "version", (2, 3, 0))
+    save_v2_version = 4 if (isinstance(version, tuple) and len(version) >= 2 and version[1] == 4) else 3
+    encoding = 3 if save_v2_version == 4 else 1
+
+    total_tracks = _parse_total_tracks_text(_id3_frame_text(tags, "TRCK"))
+
+    for frame_id in ("TIT2", "TPE1", "TALB", "TRCK"):
+        tags.delall(frame_id)
+
+    if fields.title:
+        tags.add(TIT2(encoding=encoding, text=fields.title))
+    if fields.artist:
+        tags.add(TPE1(encoding=encoding, text=fields.artist))
+    if fields.album:
+        tags.add(TALB(encoding=encoding, text=fields.album))
+    if fields.track_no > 0:
+        track_text = f"{fields.track_no}/{total_tracks}" if total_tracks > 0 else str(fields.track_no)
+        tags.add(TRCK(encoding=encoding, text=track_text))
+
+    try:
+        tags.save(str(file_path), v2_version=save_v2_version)
+    except Exception as exc:
+        raise MetadataWriteError(f"Não foi possível gravar as etiquetas MP3: {exc}") from exc
+
+
+def _write_vorbis_tags(audio: object, fields: MetadataFields) -> None:
+    try:
+        if getattr(audio, "tags", None) is None:
+            audio.add_tags()  # type: ignore[attr-defined]
+        tags = audio.tags  # type: ignore[attr-defined]
+    except Exception as exc:
+        raise MetadataWriteError(f"Não foi possível preparar as etiquetas: {exc}") from exc
+
+    def _set_or_del(key: str, value: str) -> None:
+        if value:
+            tags[key] = [value]
+        elif key in tags:
+            del tags[key]
+
+    _set_or_del("title", fields.title)
+    _set_or_del("artist", fields.artist)
+    _set_or_del("album", fields.album)
+    _set_or_del("tracknumber", str(fields.track_no) if fields.track_no > 0 else "")
+
+    try:
+        audio.save()  # type: ignore[attr-defined]
+    except Exception as exc:
+        raise MetadataWriteError(f"Não foi possível gravar as etiquetas: {exc}") from exc
+
+
+def _write_flac_tags(file_path: Path, fields: MetadataFields) -> None:
+    from mutagen.flac import FLAC
+
+    try:
+        audio = FLAC(str(file_path))
+    except Exception as exc:
+        raise MetadataWriteError(f"Arquivo FLAC inválido: {exc}") from exc
+    _write_vorbis_tags(audio, fields)
+
+
+def _write_ogg_tags(file_path: Path, fields: MetadataFields) -> None:
+    import mutagen
+
+    try:
+        audio = mutagen.File(str(file_path))
+    except Exception as exc:
+        raise MetadataWriteError(f"Arquivo Ogg inválido: {exc}") from exc
+    if audio is None or not hasattr(audio, "save"):
+        raise MetadataWriteError(
+            f"Somente arquivos OGG Vorbis e OPUS têm metadados editáveis. {METADATA_SUPPORTED_HINT}"
+        )
+    cls_name = type(audio).__name__.casefold()
+    if not any(token in cls_name for token in ("vorbis", "opus", "flac")):
+        raise MetadataWriteError(
+            f"Somente arquivos OGG Vorbis e OPUS têm metadados editáveis. {METADATA_SUPPORTED_HINT}"
+        )
+    _write_vorbis_tags(audio, fields)
+
+
+def _write_mp4_tags(file_path: Path, fields: MetadataFields) -> None:
+    from mutagen.mp4 import MP4
+
+    try:
+        audio = MP4(str(file_path))
+    except Exception as exc:
+        raise MetadataWriteError(f"Arquivo MP4/M4A inválido: {exc}") from exc
+    if audio.tags is None:
+        audio.add_tags()
+    tags = audio.tags
+
+    existing_total = 0
+    existing_trkn = tags.get("trkn") if tags is not None else None
+    if existing_trkn and isinstance(existing_trkn[0], (tuple, list)) and len(existing_trkn[0]) >= 2:
+        try:
+            existing_total = max(0, int(existing_trkn[0][1] or 0))
+        except (TypeError, ValueError):
+            existing_total = 0
+
+    def _set_or_del(key: str, value: str) -> None:
+        if value:
+            tags[key] = [value]
+        elif key in tags:
+            del tags[key]
+
+    _set_or_del("\xa9nam", fields.title)
+    _set_or_del("\xa9ART", fields.artist)
+    _set_or_del("\xa9alb", fields.album)
+    if fields.track_no > 0:
+        tags["trkn"] = [(fields.track_no, existing_total)]
+    elif "trkn" in tags:
+        del tags["trkn"]
+
+    try:
+        audio.save()
+    except Exception as exc:
+        raise MetadataWriteError(f"Não foi possível gravar as etiquetas MP4/M4A: {exc}") from exc
+
+
+def write_track_metadata(path: str | Path, fields: MetadataFields) -> Track:
+    """Grava título/artista/álbum/nº da faixa no próprio arquivo de áudio.
+
+    A edição é feita em uma cópia temporária na mesma pasta e substituída de forma
+    atômica, preservando capa embutida, letras e demais etiquetas existentes.
+    """
+    target = Path(os.path.normpath(os.path.abspath(str(path))))
+    if not target.is_file():
+        raise MetadataWriteError("Arquivo de áudio não encontrado.")
+
+    normalized = MetadataFields(
+        title=fields.title.strip(),
+        artist=fields.artist.strip(),
+        album=fields.album.strip(),
+        track_no=max(0, int(fields.track_no or 0)),
+    )
+    if not normalized.title:
+        raise MetadataWriteError("Digite um título para a música.")
+    if normalized.track_no > 999:
+        raise MetadataWriteError("Número da faixa inválido (use de 1 a 999).")
+
+    ext = target.suffix.casefold()
+    if _looks_like_flac(target):
+        writer = _write_flac_tags
+    elif _looks_like_ogg(target):
+        writer = _write_ogg_tags
+    elif _looks_like_mp4_container(target):
+        writer = _write_mp4_tags
+    elif ext == ".mp3" or _looks_like_mpeg_audio(target):
+        writer = _write_mp3_tags
+    elif ext == ".flac":
+        writer = _write_flac_tags
+    elif ext in (".ogg", ".oga", ".opus"):
+        writer = _write_ogg_tags
+    elif ext in (".m4a", ".mp4", ".alac"):
+        writer = _write_mp4_tags
+    else:
+        raise MetadataWriteError(
+            f"Não é possível editar os metadados deste formato de arquivo. {METADATA_SUPPORTED_HINT}"
+        )
+
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.lys-",
+        suffix=target.suffix or ".tmp",
+        dir=str(target.parent),
+    )
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        shutil.copy2(target, tmp_path)
+        writer(tmp_path, normalized)
+        os.replace(tmp_path, target)
+    except MetadataWriteError:
+        raise
+    except PermissionError as exc:
+        raise MetadataWriteError(
+            "Sem permissão para alterar este arquivo. Verifique se ele não está em uso ou protegido contra gravação."
+        ) from exc
+    except OSError as exc:
+        raise MetadataWriteError(f"Não foi possível salvar os metadados: {exc}") from exc
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+    return read_track(target)
