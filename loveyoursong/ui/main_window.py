@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import time
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -24,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from ..core.albums import group_tracks_by_album
 from ..core.appearance import MIN_LAYOUT_HEIGHT, MIN_LAYOUT_WIDTH, sanitize_appearance
+from ..core.embedded_lyrics import load_embedded_lyrics
 from ..core.library import (
     MetadataFields,
     MetadataWriteError,
@@ -35,21 +38,27 @@ from ..core.library import (
 )
 from ..core.lrc import Lyrics, find_sidecar_lrc, load_lyrics, looks_like_lrc
 from ..core.queue import PlayQueue
+from ..core.replaygain import read_replaygain, replay_gain_factor
 from ..core.store import REPEAT_MODES, Store, absolute_path, normalize_key
-from ..core.util import natural_key
+from ..core.util import format_time, natural_key
 from . import icons, theme
 from .appearance_dialog import AppearanceDialog
 from .audio import AudioPlayer
+from .audio_tools_dialog import AudioToolsDialog
 from .window_fit import fitted_size
 from .cover import CoverProvider
+from .handsfree import set_keep_screen_on
 from .library_page import LibraryPage
 from .logo import make_app_icon
+from .lyric_poster import LyricPosterDialog
 from .metadata_dialog import EditMetadataDialog
 from .now_playing import NowPlayingPage
 from .player_bar import PlayerBar
 from .playlist_page import PlaylistNameDialog, PlaylistPage, PlaylistPickerDialog
+from .queue_dialog import QueueDialog
 from .scanner import LibraryScanThread
 from .sidebar import Sidebar
+from .sleep_timer_dialog import SleepTimerDialog
 from .widgets import Toast
 
 MIN_OFFSET_MS = -30000
@@ -106,6 +115,14 @@ class MainWindow(QMainWindow):
         self._title_bar_applied = False
         self._last_lrc_dir = ""
         self._selected_playlist_id = ""
+        self._replaygain_cache: dict[str, float | None] = {}
+        self._loop_start_ms: int | None = None
+        self._loop_end_ms: int | None = None
+        self._sleep_deadline_mono: float | None = None
+        self._sleep_end_of_track = False
+        self._queue_dialog: QueueDialog | None = None
+        self._audio_dialog: AudioToolsDialog | None = None
+        self._recorded_current_play = False
 
         self._queue = PlayQueue(shuffle=store.shuffle, repeat=store.repeat)
 
@@ -180,6 +197,8 @@ class MainWindow(QMainWindow):
         self._sidebar.playlistRenameRequested.connect(self._on_rename_playlist)
         self._sidebar.playlistDeleteRequested.connect(self._on_delete_playlist)
         self._sidebar.settingsRequested.connect(self.open_appearance_settings)
+        self._sidebar.exportBackupRequested.connect(self.export_backup)
+        self._sidebar.importBackupRequested.connect(self.import_backup)
 
         self._library_page.playRequested.connect(self._on_library_play)
         self._library_page.playContextRequested.connect(self._on_library_play_context)
@@ -187,7 +206,11 @@ class MainWindow(QMainWindow):
         self._library_page.contextMenuRequested.connect(self._on_track_context)
         self._library_page.addFolderRequested.connect(self.choose_folder)
         self._library_page.filterChanged.connect(self._on_filter_changed)
+        self._library_page.sortModeChanged.connect(self._on_sort_mode_changed)
         self._library_page.folderCleared.connect(self._on_folder_cleared)
+        self._library_page.bulkFavoriteRequested.connect(self._on_bulk_favorite)
+        self._library_page.bulkPlayNextRequested.connect(self._on_bulk_play_next)
+        self._library_page.bulkAddToPlaylistRequested.connect(self._on_bulk_add_to_playlist)
 
         self._playlist_page.playRequested.connect(self._on_playlist_play)
         self._playlist_page.favoriteRequested.connect(self._on_library_favorite)
@@ -213,6 +236,10 @@ class MainWindow(QMainWindow):
         self._now_page.openLocationRequested.connect(self._on_now_open_location)
         self._now_page.copyLocationRequested.connect(self._on_now_copy_location)
         self._now_page.locationMenuRequested.connect(self._show_now_location_menu)
+        self._now_page.stageModeToggled.connect(self._on_stage_mode_toggled)
+        self._now_page.sleepTimerRequested.connect(self.open_sleep_timer)
+        self._now_page.shareLyricRequested.connect(self.open_lyric_poster)
+        self._now_page.handsFreeToggled.connect(self.toggle_hands_free)
 
         self._bar.playPauseRequested.connect(self.toggle_play)
         self._bar.previousRequested.connect(self.previous_track)
@@ -225,6 +252,8 @@ class MainWindow(QMainWindow):
         self._bar.favoriteToggled.connect(self._on_bar_favorite)
         self._bar.lyricsRequested.connect(self._on_lyrics_requested)
         self._bar.nowPlayingRequested.connect(self.show_now_playing)
+        self._bar.queueRequested.connect(self.open_queue_dialog)
+        self._bar.audioToolsRequested.connect(self.open_audio_tools)
 
         self._player.positionChanged.connect(self._on_position_changed)
         self._player.durationChanged.connect(self._on_duration_changed)
@@ -238,8 +267,15 @@ class MainWindow(QMainWindow):
         self._bar.set_shuffle(self._queue.shuffle)
         self._bar.set_repeat(self._queue.repeat)
         self._player.set_volume(store.volume)
+        if hasattr(self._player, "set_playback_rate"):
+            self._player.set_playback_rate(store.playback_speed)
         self._bar.set_volume(store.volume)
         self._bar.set_muted(False)
+        self._now_page.set_hands_free(store.hands_free)
+        if store.hands_free:
+            set_keep_screen_on(True)
+        self._library_page.set_sort_mode(store.sort_mode)
+        self._library_page.set_history(store.recent_keys, store.play_counts)
         self._apply_playing(False)
 
         self._show_library_page()
@@ -847,6 +883,7 @@ class MainWindow(QMainWindow):
         """Trata caminhos recebidos do Explorer, de "Abrir com" ou da linha de comando."""
         folders: list[str] = []
         audio_files: list[str] = []
+        lrc_files: list[str] = []
         missing: list[str] = []
         unsupported: list[str] = []
         for raw in paths or []:
@@ -863,6 +900,8 @@ class MainWindow(QMainWindow):
             elif os.path.isfile(candidate):
                 if is_supported_audio(candidate):
                     audio_files.append(candidate)
+                elif looks_like_lrc(candidate):
+                    lrc_files.append(candidate)
                 else:
                     unsupported.append(candidate)
             else:
@@ -871,8 +910,13 @@ class MainWindow(QMainWindow):
         for folder in folders:
             self.open_folder(folder)
         if audio_files:
-            self.open_audio_files(audio_files)
-        if not folders and not audio_files:
+            if len(audio_files) > 1:
+                self.open_multiple_audio_files(audio_files[:60])
+            else:
+                self.open_audio_files(audio_files)
+        for lrc_path in lrc_files:
+            self._open_lrc_file(lrc_path)
+        if not folders and not audio_files and not lrc_files:
             if missing:
                 name = Path(missing[0]).name or missing[0]
                 self._toast.show_message(f'Arquivo ou pasta não encontrado: "{name}".', "error", 3600)
@@ -881,6 +925,59 @@ class MainWindow(QMainWindow):
                 self._toast.show_message(
                     f'Formato de áudio não suportado: "{name}".', "error", 3600
                 )
+
+    def open_multiple_audio_files(self, paths: list[str]) -> None:
+        """Abre vários áudios numa única fila, preferindo versões da biblioteca."""
+        resolved: list[Track] = []
+        seen: set[str] = set()
+        for raw in paths:
+            track = self._resolve_open_track(raw)
+            if track is None:
+                continue
+            key = normalize_key(track.path)
+            if key in seen:
+                continue
+            seen.add(key)
+            resolved.append(track)
+        if not resolved:
+            return
+        self._queue = PlayQueue(
+            [t.path for t in resolved],
+            start_index=0,
+            shuffle=self._queue.shuffle,
+            repeat=self._queue.repeat,
+        )
+        self._play_track(resolved[0], autoplay=True)
+        self.show_now_playing()
+        self._refresh_queue_dialog()
+
+    def _open_lrc_file(self, lrc_path: str) -> None:
+        """Associa um .lrc aberto pelo Explorer à música de mesmo nome ou à música atual."""
+        stem_key = normalize_key(Path(lrc_path).stem)
+        target: Track | None = None
+        for track in self._tracks:
+            if normalize_key(Path(track.path).stem) == stem_key:
+                target = track
+                break
+        if target is None:
+            target = self._current_track
+        if target is None:
+            self._toast.show_message(
+                "Abra ou toque uma música para associar este arquivo .lrc.", "info", 3200
+            )
+            return
+        self._store.set_lrc(target.path, lrc_path)
+        self._store.save()
+        if self._current_track is not None and normalize_key(self._current_track.path) == normalize_key(target.path):
+            self._lyrics, self._lrc_path, self._can_remove_lyrics = self._load_lyrics_for(target)
+            kind = _lyrics_kind(self._lyrics)
+            self._now_page.set_lyrics(
+                self._lyrics, offset_ms=self._offset_ms, can_remove=self._can_remove_lyrics and kind != "none"
+            )
+            self._bar.set_lyrics_state(kind)
+        self._toast.show_message(
+            f'Letra "{Path(lrc_path).name}" associada a "{target.title}".', "success", 3200
+        )
 
     def handle_open_request(self, paths: list[str] | None = None) -> None:
         if paths:
@@ -939,7 +1036,17 @@ class MainWindow(QMainWindow):
         library_count = len(self._tracks)
         favorites_count = sum(1 for key in self._favorites if key in self._tracks_by_key)
         album_count = len(group_tracks_by_album(self._tracks))
-        self._sidebar.set_counts(library_count, favorites_count, album_count)
+        recents_count = sum(1 for key in self._store.recent_keys if key in self._tracks_by_key)
+        most_played_count = sum(
+            1 for key, count in self._store.play_counts.items() if count > 0 and key in self._tracks_by_key
+        )
+        self._sidebar.set_counts(
+            library_count,
+            favorites_count,
+            album_count,
+            recents_count=recents_count,
+            most_played_count=most_played_count,
+        )
         folders = [(folder, self._count_under(folder)) for folder in self._store.folders]
         self._sidebar.set_folders(folders)
         playlists = [
@@ -992,6 +1099,7 @@ class MainWindow(QMainWindow):
             self._show_library_page()
             self._syncing = True
             try:
+                self._library_page.set_collection_mode("library")
                 self._library_page.set_filter_mode("all")
                 self._library_page.set_folder_filter(None)
                 self._library_page.set_global_albums_mode(False)
@@ -1015,6 +1123,7 @@ class MainWindow(QMainWindow):
             self._show_library_page()
             self._syncing = True
             try:
+                self._library_page.set_collection_mode("library")
                 self._library_page.set_filter_mode("favorites")
                 self._library_page.set_folder_filter(None)
                 self._library_page.set_global_albums_mode(False)
@@ -1023,6 +1132,30 @@ class MainWindow(QMainWindow):
             self._filter_mode = "favorites"
             self._sidebar.set_active_folder(None)
             self._sidebar.set_active_nav("favorites")
+        elif key == "recents":
+            self._show_library_page()
+            self._syncing = True
+            try:
+                self._library_page.set_filter_mode("all")
+                self._library_page.set_collection_mode("recents")
+                self._library_page.set_history(self._store.recent_keys, self._store.play_counts)
+            finally:
+                self._syncing = False
+            self._filter_mode = "all"
+            self._sidebar.set_active_folder(None)
+            self._sidebar.set_active_nav("recents")
+        elif key == "most_played":
+            self._show_library_page()
+            self._syncing = True
+            try:
+                self._library_page.set_filter_mode("all")
+                self._library_page.set_collection_mode("most_played")
+                self._library_page.set_history(self._store.recent_keys, self._store.play_counts)
+            finally:
+                self._syncing = False
+            self._filter_mode = "all"
+            self._sidebar.set_active_folder(None)
+            self._sidebar.set_active_nav("most_played")
 
     def _on_filter_changed(self, mode: str) -> None:
         self._filter_mode = mode
@@ -1468,6 +1601,9 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         actions: dict[str, object] = {}
         actions["play"] = menu.addAction(icons.icon("play", theme.ACCENT, 14), "Tocar agora")
+        actions["play_next"] = menu.addAction(
+            icons.icon("queue", theme.TEXT_SOFT, 14), "Tocar em seguida"
+        )
         actions["favorite"] = menu.addAction(
             icons.icon(
                 "heart-filled" if favorite else "heart",
@@ -1923,11 +2059,18 @@ class MainWindow(QMainWindow):
                     lyrics = loaded
             except (OSError, ValueError):
                 lyrics = None
+        if lyrics is None:
+            embedded = load_embedded_lyrics(track.path)
+            if embedded is not None and embedded.lines:
+                lyrics = embedded
         return lyrics, lrc_path, manual_valid
 
     def _play_track(self, track: Track, *, autoplay: bool = True) -> None:
         self._current_track = track
         self._position_ms = 0
+        self._loop_start_ms = None
+        self._loop_end_ms = None
+        self._recorded_current_play = False
         self._duration_ms = max(0, int(track.duration_ms or 0))
         self._offset_ms = int(self._store.lyrics_offset(track.path))
         self._lyrics, self._lrc_path, self._can_remove_lyrics = self._load_lyrics_for(track)
@@ -1950,16 +2093,42 @@ class MainWindow(QMainWindow):
         self._bar.set_lyrics_state(kind)
         self._bar.set_position(0)
 
+        self._apply_replaygain_for(track)
         self._player.load(track.path)
         if autoplay:
             self._player.play()
+            self._record_current_play()
         self._apply_playing(bool(autoplay and self._player_has_playback()))
         if not self._playing:
             self._library_page.set_active_track(track.path, False)
 
         self._store.last_track = track.path
         self.setWindowTitle(f"{track.title} · Love Your Song")
+        self._refresh_queue_dialog()
         self._schedule_save()
+
+    def _record_current_play(self) -> None:
+        if self._current_track is None or self._recorded_current_play:
+            return
+        self._recorded_current_play = True
+        self._store.record_play(self._current_track.path)
+        self._library_page.set_history(self._store.recent_keys, self._store.play_counts)
+        self._refresh_sidebar()
+
+    def _gain_db_for(self, track: Track) -> float | None:
+        key = normalize_key(track.path)
+        if key not in self._replaygain_cache:
+            self._replaygain_cache[key] = read_replaygain(track.path)
+        return self._replaygain_cache[key]
+
+    def _apply_replaygain_for(self, track: Track | None) -> None:
+        if not hasattr(self._player, "set_gain_multiplier"):
+            return
+        if not self._store.replay_gain or track is None:
+            self._player.set_gain_multiplier(1.0)
+            return
+        gain_db = self._gain_db_for(track)
+        self._player.set_gain_multiplier(replay_gain_factor(gain_db))
 
     def _player_has_playback(self) -> bool:
         try:
@@ -2072,6 +2241,27 @@ class MainWindow(QMainWindow):
             position = int(self._player.position())
         except Exception:
             return
+        # Loop A-B
+        if (
+            self._loop_start_ms is not None
+            and self._loop_end_ms is not None
+            and position >= self._loop_end_ms
+        ):
+            self._seek_to(self._loop_start_ms)
+            position = self._loop_start_ms
+        # Sleep timer (fade nos últimos 4 segundos)
+        if self._sleep_deadline_mono is not None:
+            remaining = self._sleep_deadline_mono - time.monotonic()
+            if remaining <= 0:
+                self._cancel_sleep_timer(notify=False)
+                self._player.pause()
+                self._apply_playing(False)
+                if hasattr(self._player, "set_fade_multiplier"):
+                    self._player.set_fade_multiplier(1.0)
+                self._toast.show_message("Timer para dormir concluído. Música pausada.", "info", 3200)
+                return
+            if remaining < 4.0 and hasattr(self._player, "set_fade_multiplier"):
+                self._player.set_fade_multiplier(max(0.0, remaining / 4.0))
         if position != self._position_ms:
             self._apply_position(position)
 
@@ -2096,6 +2286,12 @@ class MainWindow(QMainWindow):
 
     def _on_ended(self) -> None:
         if self._current_track is None:
+            return
+        if self._sleep_end_of_track:
+            self._cancel_sleep_timer(notify=False)
+            self._player.pause()
+            self._apply_playing(False)
+            self._toast.show_message("Timer para dormir: música pausada no fim da faixa.", "info", 3200)
             return
         if self._queue.repeat == "one":
             self._seek_to(0)
@@ -2302,6 +2498,9 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         actions: dict[str, object] = {}
         actions["play"] = menu.addAction(icons.icon("play", theme.ACCENT, 14), "Tocar agora")
+        actions["play_next"] = menu.addAction(
+            icons.icon("queue", theme.TEXT_SOFT, 14), "Tocar em seguida"
+        )
         actions["favorite"] = menu.addAction(
             icons.icon("heart-filled" if favorite else "heart", "#FF9A8B" if favorite else theme.TEXT_SOFT, 14),
             "Remover das favoritas" if favorite else "Favoritar",
@@ -2359,6 +2558,9 @@ class MainWindow(QMainWindow):
         if key == "play":
             context = self._library_page.playback_context(track.path)
             self.play_path(track.path, context=context or None, autoplay=True)
+            return
+        if key == "play_next":
+            self.play_next(track.path)
             return
         if key == "favorite":
             self.toggle_favorite(track.path)
@@ -2544,6 +2746,10 @@ class MainWindow(QMainWindow):
             super().keyPressEvent(event)
             return
 
+        if key == Qt.Key.Key_Escape and self._now_page.is_stage_mode():
+            self._now_page.set_stage_mode(False, emit=True)
+            event.accept()
+            return
         if key == Qt.Key.Key_Space:
             self.toggle_play()
             event.accept()
@@ -2583,6 +2789,285 @@ class MainWindow(QMainWindow):
             return
         super().keyPressEvent(event)
 
+    def _on_sort_mode_changed(self, mode: str) -> None:
+        self._store.sort_mode = mode
+        self._schedule_save()
+
+    # ----------------------------------------------------- fila e ações em lote
+    def play_next(self, path: str) -> bool:
+        added = self._queue.add_next(path)
+        if added:
+            track = self._lookup_track(path)
+            title = track.title if track is not None else Path(path).stem
+            self._toast.show_message(f'“{title}” vai tocar em seguida.', "success", 2400)
+            self._refresh_queue_dialog()
+        return added
+
+    def _on_bulk_favorite(self, paths: list[str]) -> None:
+        for path in paths:
+            self._store.set_favorite(path, True)
+            self._favorites.add(normalize_key(path))
+        self._store.save()
+        self._library_page.set_favorite_keys(self._favorites)
+        self._refresh_sidebar()
+        self._toast.show_message(f"{len(paths)} música(s) adicionada(s) às favoritas.", "success", 2600)
+
+    def _on_bulk_play_next(self, paths: list[str]) -> None:
+        for path in reversed(paths):
+            self._queue.add_next(path)
+        self._refresh_queue_dialog()
+        self._toast.show_message(f"{len(paths)} música(s) adicionada(s) para tocar em seguida.", "success", 2600)
+
+    def _on_bulk_add_to_playlist(self, paths: list[str], global_pos: QPoint) -> None:
+        menu = QMenu(self)
+        actions: dict[str, object] = {}
+        self._fill_add_to_playlist_menu(menu, actions)
+        chosen = menu.exec(global_pos)
+        if chosen is None:
+            return
+        for key, action in actions.items():
+            if chosen is not action:
+                continue
+            if key == "new_playlist":
+                name = self._prompt_playlist_name(title="Nova playlist", confirm_text="Criar e adicionar")
+                if name:
+                    created = self.create_playlist(name, show=False)
+                    if created is not None:
+                        for path in paths:
+                            self._store.add_to_playlist(created["id"], path)
+                        self._store.save()
+                        self._refresh_sidebar()
+                        self._refresh_playlist_page()
+            elif key.startswith("add_to_playlist:"):
+                pid = key.split(":", 1)[1]
+                for path in paths:
+                    self._store.add_to_playlist(pid, path)
+                self._store.save()
+                self._refresh_sidebar()
+                self._refresh_playlist_page()
+            break
+
+    def _queue_tracks(self) -> list[Track]:
+        result: list[Track] = []
+        for path in self._queue.ordered_items():
+            track = self._lookup_track(path)
+            if track is not None:
+                result.append(track)
+        return result
+
+    def _refresh_queue_dialog(self) -> None:
+        if self._queue_dialog is None or not self._queue_dialog.isVisible():
+            return
+        current = self._current_track.path if self._current_track is not None else ""
+        self._queue_dialog.set_queue(self._queue_tracks(), current_path=current)
+
+    def open_queue_dialog(self) -> None:
+        if self._queue_dialog is None:
+            dialog = QueueDialog(self)
+            dialog.jumpRequested.connect(self._on_queue_jump)
+            dialog.removeRequested.connect(self._on_queue_remove)
+            dialog.moveRequested.connect(self._on_queue_move)
+            dialog.reordered.connect(self._on_queue_reordered)
+            self._queue_dialog = dialog
+        self._refresh_queue_dialog()
+        self._queue_dialog.show()
+        self._queue_dialog.raise_()
+        self._queue_dialog.activateWindow()
+
+    def _on_queue_jump(self, path: str) -> None:
+        if self._queue.select(path):
+            track = self._lookup_track(path)
+            if track is not None:
+                self._play_track(track, autoplay=True)
+
+    def _on_queue_remove(self, path: str) -> None:
+        if self._queue.remove_key(path):
+            self._refresh_queue_dialog()
+
+    def _on_queue_move(self, path: str, delta: int) -> None:
+        if self._queue.move_key_by(path, delta):
+            self._refresh_queue_dialog()
+
+    def _on_queue_reordered(self, paths: list[str]) -> None:
+        current = self._current_track.path if self._current_track is not None else None
+        start = paths.index(current) if (current and current in paths) else 0
+        self._queue = PlayQueue(paths, start_index=start, shuffle=False, repeat=self._queue.repeat)
+        self._refresh_queue_dialog()
+
+    # ---------------------------------------------------- áudio, timer, palco
+    def open_audio_tools(self) -> None:
+        gain_db = self._gain_db_for(self._current_track) if self._current_track is not None else None
+        dialog = AudioToolsDialog(
+            self,
+            speed=self._store.playback_speed,
+            loop_start_ms=self._loop_start_ms,
+            loop_end_ms=self._loop_end_ms,
+            replay_gain=self._store.replay_gain,
+            current_gain_db=gain_db,
+        )
+        dialog.speedChanged.connect(self._on_speed_changed)
+        dialog.loopToggleRequested.connect(lambda: self._on_loop_toggle(dialog))
+        dialog.replayGainToggled.connect(self._on_replaygain_toggled)
+        self._audio_dialog = dialog
+        dialog.exec()
+        self._audio_dialog = None
+
+    def _on_speed_changed(self, rate: float) -> None:
+        self._store.playback_speed = rate
+        if hasattr(self._player, "set_playback_rate"):
+            self._player.set_playback_rate(self._store.playback_speed)
+        self._schedule_save()
+
+    def _on_loop_toggle(self, dialog: AudioToolsDialog | None = None) -> None:
+        if self._current_track is None:
+            return
+        pos = self._position_ms
+        if self._loop_start_ms is None:
+            self._loop_start_ms = pos
+            self._loop_end_ms = None
+            self._toast.show_message(f"Ponto A marcado em {format_time(pos)}.", "info", 2000)
+        elif self._loop_end_ms is None:
+            if pos - self._loop_start_ms < 500:
+                self._toast.show_message("O ponto B deve ser pelo menos 0,5 s depois do ponto A.", "info", 2400)
+                return
+            self._loop_end_ms = pos
+            self._toast.show_message(
+                f"Repetindo de {format_time(self._loop_start_ms)} até {format_time(pos)}.", "success", 2400
+            )
+        else:
+            self._loop_start_ms = None
+            self._loop_end_ms = None
+            self._toast.show_message("Loop A–B desligado.", "info", 2000)
+        if dialog is not None:
+            dialog.set_loop_state(self._loop_start_ms, self._loop_end_ms)
+
+    def _on_replaygain_toggled(self) -> None:
+        self._store.replay_gain = not self._store.replay_gain
+        self._apply_replaygain_for(self._current_track)
+        self._schedule_save()
+
+    def open_sleep_timer(self) -> None:
+        active = self._sleep_deadline_mono is not None or self._sleep_end_of_track
+        status = ""
+        if self._sleep_end_of_track:
+            status = "Ativo: a música será pausada no fim desta faixa."
+        elif self._sleep_deadline_mono is not None:
+            rem_min = max(1, int((self._sleep_deadline_mono - time.monotonic() + 59) // 60))
+            status = f"Ativo: cerca de {rem_min} min restante(s)."
+        dialog = SleepTimerDialog(self, status_text=status, active=active)
+        dialog.minutesSelected.connect(self.start_sleep_timer)
+        dialog.endOfTrackSelected.connect(self.start_sleep_end_of_track)
+        dialog.cancelTimerRequested.connect(self._cancel_sleep_timer)
+        dialog.exec()
+
+    def start_sleep_timer(self, minutes: int) -> None:
+        self._sleep_end_of_track = False
+        self._sleep_deadline_mono = time.monotonic() + max(1, int(minutes)) * 60.0
+        self._now_page.set_sleep_timer_state(True, f"Timer para dormir: {minutes} min")
+        self._toast.show_message(f"Timer para dormir: {minutes} min.", "success", 2600)
+
+    def start_sleep_end_of_track(self) -> None:
+        self._sleep_deadline_mono = None
+        self._sleep_end_of_track = True
+        self._now_page.set_sleep_timer_state(True, "Timer para dormir: fim desta faixa")
+        self._toast.show_message("A música será pausada no fim desta faixa.", "success", 2600)
+
+    def _cancel_sleep_timer(self, *, notify: bool = True) -> None:
+        self._sleep_deadline_mono = None
+        self._sleep_end_of_track = False
+        if hasattr(self._player, "set_fade_multiplier"):
+            self._player.set_fade_multiplier(1.0)
+        self._now_page.set_sleep_timer_state(False)
+        if notify:
+            self._toast.show_message("Timer para dormir desligado.", "info", 2200)
+
+    def _on_stage_mode_toggled(self, enabled: bool) -> None:
+        self._sidebar.setVisible(not enabled)
+        self._bar.setVisible(not enabled)
+
+    def toggle_hands_free(self) -> None:
+        enabled = not self._store.hands_free
+        self._store.hands_free = enabled
+        self._now_page.set_hands_free(enabled)
+        set_keep_screen_on(enabled)
+        self._schedule_save()
+        self._toast.show_message(
+            "Modo handsfree ativado (tela sempre acesa)." if enabled else "Modo handsfree desligado.",
+            "info",
+            2400,
+        )
+
+    def _current_lyric_snippet(self) -> str:
+        if self._lyrics is None or not self._lyrics.lines:
+            return ""
+        lines = self._lyrics.lines
+        if self._lyrics.synced and self._lyrics.timed_count > 0:
+            active_idx = self._lyrics.active_index(max(0, self._position_ms + self._offset_ms))
+            start = max(0, active_idx if active_idx >= 0 else 0)
+        else:
+            start = 0
+        chunk = [line.text for line in lines[start : start + 4] if line.text.strip()]
+        return "\n".join(chunk)
+
+    def open_lyric_poster(self) -> None:
+        if self._current_track is None:
+            return
+        snippet = self._current_lyric_snippet()
+        if not snippet:
+            self._toast.show_message("Esta música não tem letra para compartilhar.", "info", 2600)
+            return
+        dialog = LyricPosterDialog(self._current_track, snippet, self._provider, self)
+        dialog.exec()
+        if dialog.saved_path:
+            self._toast.show_message("Imagem da letra salva!", "success", 2600)
+        elif dialog.copied:
+            self._toast.show_message("Imagem da letra copiada!", "success", 2400)
+
+    # ---------------------------------------------------------------- backup
+    def export_backup(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Exportar backup do Love Your Song",
+            str(Path.home() / "love-your-song-backup.json"),
+            "Backup JSON (*.json)",
+        )
+        if not path:
+            return
+        try:
+            payload = self._store.export_backup()
+            Path(path).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            self._toast.show_message("Backup exportado com sucesso!", "success", 2800)
+        except OSError as exc:
+            self._toast.show_message(f"Não foi possível exportar o backup: {exc}", "error", 4000)
+
+    def import_backup(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Importar backup do Love Your Song",
+            str(Path.home()),
+            "Backup JSON (*.json)",
+        )
+        if not path:
+            return
+        try:
+            raw = json.loads(Path(path).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            self._toast.show_message(f"Backup inválido: {exc}", "error", 4000)
+            return
+        if not self._store.import_backup(raw):
+            self._toast.show_message("Arquivo não contém dados de backup válidos.", "error", 3600)
+            return
+        self._store.save()
+        self._favorites = {normalize_key(p) for p in self._store.favorites}
+        self._library_page.set_favorite_keys(self._favorites)
+        self._library_page.set_sort_mode(self._store.sort_mode)
+        self._library_page.set_history(self._store.recent_keys, self._store.play_counts)
+        self._refresh_library_tags()
+        self._refresh_sidebar()
+        self.apply_appearance(self._store.appearance, persist=False)
+        self.start_scan()
+        self._toast.show_message("Backup restaurado com sucesso!", "success", 3200)
+
     # ---------------------------------------------------------- persistência
     def _schedule_save(self) -> None:
         self._save_timer.start()
@@ -2609,6 +3094,8 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._tick_timer.stop()
+        if self._store.hands_free:
+            set_keep_screen_on(False)
         try:
             shutdown = getattr(self._player, "shutdown", None)
             if callable(shutdown):
