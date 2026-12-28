@@ -34,6 +34,7 @@ from .cover import CoverProvider
 
 POSTER_W = 1080
 POSTER_H = 1350
+_LAST_POSTER_DIR = ""
 
 
 def render_lyric_poster(
@@ -177,7 +178,7 @@ class LyricPosterDialog(QDialog):
         self.setWindowTitle("Compartilhar letra como imagem")
         self.setModal(True)
         self.setStyleSheet(
-            f"QDialog {{ background-color: {theme.PANEL}; color: {theme.TEXT}; }}"
+            f"QDialog {{ background-color: {theme.SIDEBAR}; color: {theme.TEXT}; }}"
         )
         self._track = track
         cover = provider.cover(track, 320)
@@ -239,16 +240,30 @@ class LyricPosterDialog(QDialog):
         self.accept()
 
     def _save_image(self) -> None:
-        safe_title = "".join(c if c.isalnum() or c in " -_" else "_" for c in (self._track.title or "letra")).strip()
+        global _LAST_POSTER_DIR
+        safe_title = "".join(
+            c if c.isalnum() or c in " -_" else "_" for c in (self._track.title or "letra")
+        ).strip()
         default_name = f"{safe_title or 'letra'} - Love Your Song.png"
+        pictures_dir = Path.home() / "Pictures"
+        if _LAST_POSTER_DIR and Path(_LAST_POSTER_DIR).is_dir():
+            start_dir = Path(_LAST_POSTER_DIR)
+        elif pictures_dir.is_dir():
+            start_dir = pictures_dir
+        else:
+            start_dir = Path.home()
         path, _ = QFileDialog.getSaveFileName(
             self,
-            "Salvar imagem da letra",
-            str(Path.home() / default_name),
+            "Escolher pasta e nome para salvar a imagem da letra",
+            str(start_dir / default_name),
             "Imagem PNG (*.png)",
         )
         if not path:
             return
-        if self._image.save(path, "PNG"):
-            self.saved_path = path
+        target = Path(path)
+        if target.suffix.casefold() != ".png":
+            target = target.with_suffix(".png")
+        if self._image.save(str(target), "PNG"):
+            self.saved_path = str(target)
+            _LAST_POSTER_DIR = str(target.parent)
         self.accept()

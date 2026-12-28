@@ -64,7 +64,7 @@ class QueueDialog(QDialog):
         self.setModal(False)
         self.resize(520, 560)
         self.setStyleSheet(
-            f"QDialog {{ background-color: {theme.PANEL}; color: {theme.TEXT}; }}"
+            f"QDialog {{ background-color: {theme.SIDEBAR}; color: {theme.TEXT}; }}"
         )
         self._current_path = current_path
 

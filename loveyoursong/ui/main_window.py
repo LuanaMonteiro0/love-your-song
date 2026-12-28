@@ -3019,7 +3019,7 @@ class MainWindow(QMainWindow):
         dialog = LyricPosterDialog(self._current_track, snippet, self._provider, self)
         dialog.exec()
         if dialog.saved_path:
-            self._toast.show_message("Imagem da letra salva!", "success", 2600)
+            self._toast.show_message(f"Imagem da letra salva em {dialog.saved_path}", "success", 3400)
         elif dialog.copied:
             self._toast.show_message("Imagem da letra copiada!", "success", 2400)
 

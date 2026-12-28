@@ -8,9 +8,13 @@ from PySide6.QtCore import QObject, Signal
 from PySide6.QtWidgets import QApplication
 
 from loveyoursong.core.library import Track
+from loveyoursong.core.lrc import parse_lrc_text
 from loveyoursong.core.store import Store, normalize_key
-from loveyoursong.ui.lyric_poster import POSTER_H, POSTER_W, render_lyric_poster
+from loveyoursong.ui.audio_tools_dialog import AudioToolsDialog
+from loveyoursong.ui.lyric_poster import POSTER_H, POSTER_W, LyricPosterDialog, render_lyric_poster
 from loveyoursong.ui.main_window import MainWindow
+from loveyoursong.ui.queue_dialog import QueueDialog
+from loveyoursong.ui.sleep_timer_dialog import SleepTimerDialog
 
 
 class _FakePlayer(QObject):
@@ -152,9 +156,25 @@ def test_android_features_in_main_window(tmp_path: Path) -> None:
     win._on_nav("library")
     assert win.library_page.current_collection_mode() == "library"
 
-    # Lyric poster rendering
+    # Lyric poster rendering + dialogs instantiation (regressão theme.PANEL)
     img = render_lyric_poster("Alpha", "Art1", "Linha 1\nLinha 2", None)
     assert img.width() == POSTER_W
     assert img.height() == POSTER_H
+
+    win._lyrics = parse_lrc_text("[00:01.00]Linha 1\n[00:04.00]Linha 2")
+    queue_dlg = QueueDialog(win, tracks=[t1, t2], current_path=str(a))
+    assert queue_dlg is not None
+    audio_dlg = AudioToolsDialog(
+        win, speed=1.25, loop_start_ms=None, loop_end_ms=None, replay_gain=False, current_gain_db=None
+    )
+    assert audio_dlg is not None
+    sleep_dlg = SleepTimerDialog(win, status_text="", active=False)
+    assert sleep_dlg is not None
+    poster_dlg = LyricPosterDialog(t1, win._current_lyric_snippet(), win._provider, win)
+    assert poster_dlg is not None
+    queue_dlg.close()
+    audio_dlg.close()
+    sleep_dlg.close()
+    poster_dlg.close()
 
     win.close()

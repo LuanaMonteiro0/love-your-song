@@ -46,7 +46,7 @@ class AudioToolsDialog(QDialog):
         self.setModal(True)
         self.setMinimumWidth(460)
         self.setStyleSheet(
-            f"QDialog {{ background-color: {theme.PANEL}; color: {theme.TEXT}; }}"
+            f"QDialog {{ background-color: {theme.SIDEBAR}; color: {theme.TEXT}; }}"
         )
 
         self._speed = float(speed)

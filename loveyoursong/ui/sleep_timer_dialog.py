@@ -35,7 +35,7 @@ class SleepTimerDialog(QDialog):
         self.setModal(True)
         self.setMinimumWidth(360)
         self.setStyleSheet(
-            f"QDialog {{ background-color: {theme.PANEL}; color: {theme.TEXT}; }}"
+            f"QDialog {{ background-color: {theme.SIDEBAR}; color: {theme.TEXT}; }}"
         )
 
         layout = QVBoxLayout(self)
