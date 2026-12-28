@@ -69,8 +69,8 @@ def test_settings_dialog_creates_validates_and_removes_tags(qapp) -> None:
 def test_tag_association_context_menu_and_library_filter(qapp, tmp_path: Path) -> None:
     window, store, tracks = _make_window(tmp_path)
     try:
-        tag_bar = window.library_page.tag_filter_bar
-        assert tag_bar.isHidden()
+        combo = window.library_page.tag_filter_combo
+        assert combo.isHidden()
 
         # Sem tags ainda, o submenu de contexto indica que não há tags criadas.
         menu, actions = window._build_track_menu(tracks[0])
@@ -78,13 +78,13 @@ def test_tag_association_context_menu_and_library_filter(qapp, tmp_path: Path) -
         assert not any(key.startswith("toggle_tag:") for key in actions)
         menu.deleteLater()
 
-        # Cria duas tags com cores e confirma que a barra de chips aparece na biblioteca.
+        # Cria duas tags com cores e confirma que o dropdown aparece com o mesmo formato dos chips.
         chill = window.create_tag("Chill", color="#5AD8B5")
         treino = window.create_tag("Treino", color="#FF7B7B")
         assert chill is not None and treino is not None
-        assert not tag_bar.isHidden()
-        assert set(window.library_page.tag_chips) == {"", chill["id"], treino["id"]}
-        assert window.library_page.tag_chips[chill["id"]].property("variant") == "chip"
+        assert not combo.isHidden()
+        assert combo.minimumHeight() == 32 and combo.maximumHeight() == 32
+        assert combo.count() == 3
         assert window.library_page.visible_count() == 3
 
         # Associa tags às músicas.
