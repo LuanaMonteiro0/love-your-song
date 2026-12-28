@@ -24,6 +24,7 @@ from PySide6.QtGui import QColor, QFont, QFontMetricsF, QLinearGradient, QPainte
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -622,6 +623,7 @@ class LibraryPage(QWidget):
     contextMenuRequested = Signal(str, QPoint)
     addFolderRequested = Signal()
     filterChanged = Signal(str)
+    tagFilterChanged = Signal(str)
     folderCleared = Signal()
 
     def __init__(self, provider: CoverProvider, parent: QWidget | None = None) -> None:
@@ -631,6 +633,9 @@ class LibraryPage(QWidget):
         self._visible: list[Track] = []
         self._favorites: set[str] = set()
         self._lrc_states: dict[str, str] = {}
+        self._tags: list[dict] = []
+        self._track_tags: dict[str, set[str]] = {}
+        self._tag_filter = ""
         self._mode = "all"
         self._folder: str | None = None
         self._search_text = ""
@@ -726,6 +731,17 @@ class LibraryPage(QWidget):
             self._chips[mode] = chip
             chips.addWidget(chip)
         self._chips["all"].setChecked(True)
+        self._tag_combo = QComboBox(content)
+        self._tag_combo.setObjectName("tagFilterCombo")
+        self._tag_combo.setFixedHeight(32)
+        self._tag_combo.setMinimumWidth(150)
+        self._tag_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._tag_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._tag_combo.setToolTip("Filtrar músicas por tag")
+        self._tag_combo.addItem("Todas as tags", "")
+        self._tag_combo.setVisible(False)
+        self._tag_combo.currentIndexChanged.connect(self._on_tag_combo_changed)
+        chips.addWidget(self._tag_combo)
         self._filter_hint = QLabel("", content)
         self._filter_hint.setFont(theme.fonts().ui_font(11, 500))
         self._filter_hint.setStyleSheet(f"color: {theme.FAINT};")
@@ -856,7 +872,72 @@ class LibraryPage(QWidget):
     # -- API ---------------------------------------------------------------
     def set_tracks(self, tracks: list[Track]) -> None:
         self._all_tracks = list(tracks)
+        self._rebuild_tag_combo()
         self._apply_filters()
+
+    def set_tags(self, tags: list[dict]) -> None:
+        self._tags = [
+            {"id": str(item["id"]), "name": str(item["name"])}
+            for item in tags
+            if isinstance(item, dict) and item.get("id") and item.get("name")
+        ]
+        valid_ids = {item["id"] for item in self._tags}
+        reset = False
+        if self._tag_filter and self._tag_filter not in valid_ids:
+            self._tag_filter = ""
+            reset = True
+        self._rebuild_tag_combo()
+        self._apply_filters(keep_scroll=not reset)
+
+    def set_track_tags(self, track_tags: dict[str, set[str]]) -> None:
+        self._track_tags = {key: set(ids) for key, ids in track_tags.items()}
+        self._rebuild_tag_combo()
+        self._apply_filters(keep_scroll=True)
+
+    def set_tag_filter(self, tag_id: str | None) -> None:
+        target = tag_id or ""
+        valid_ids = {item["id"] for item in self._tags}
+        if target and target not in valid_ids:
+            target = ""
+        self._tag_filter = target
+        index = self._tag_combo.findData(target)
+        self._tag_combo.blockSignals(True)
+        self._tag_combo.setCurrentIndex(max(0, index))
+        self._tag_combo.blockSignals(False)
+        self._apply_filters()
+        self.tagFilterChanged.emit(target)
+
+    def current_tag_filter(self) -> str:
+        return self._tag_filter
+
+    def _rebuild_tag_combo(self) -> None:
+        counts: dict[str, int] = {}
+        for track in self._all_tracks:
+            key = normalize_key(track.path)
+            for tag_id in self._track_tags.get(key, ()):
+                counts[tag_id] = counts.get(tag_id, 0) + 1
+        self._tag_combo.blockSignals(True)
+        try:
+            self._tag_combo.clear()
+            self._tag_combo.addItem("Todas as tags", "")
+            for tag in self._tags:
+                tag_id = tag["id"]
+                count = counts.get(tag_id, 0)
+                label = f"{tag['name']}  {count}" if count else tag["name"]
+                self._tag_combo.addItem(label, tag_id)
+            index = self._tag_combo.findData(self._tag_filter)
+            self._tag_combo.setCurrentIndex(max(0, index))
+        finally:
+            self._tag_combo.blockSignals(False)
+        self._tag_combo.setVisible(bool(self._tags))
+
+    def _on_tag_combo_changed(self, _index: int) -> None:
+        value = str(self._tag_combo.currentData() or "")
+        if value == self._tag_filter:
+            return
+        self._tag_filter = value
+        self._apply_filters()
+        self.tagFilterChanged.emit(value)
 
     def set_favorite_keys(self, keys: set[str]) -> None:
         self._favorites = set(keys)
@@ -1101,6 +1182,8 @@ class LibraryPage(QWidget):
             return False
         if self._mode == "without" and key in self._lrc_states:
             return False
+        if self._tag_filter and self._tag_filter not in self._track_tags.get(key, ()):
+            return False
         query = normalize_text(self._search_text)
         if query:
             blob = track.search_blob()
@@ -1199,6 +1282,12 @@ class LibraryPage(QWidget):
         self._chips["without"].setText(f"Sem letra  {total - with_lyrics}" if with_lyrics else "Sem letra")
         if self._mode == "favorites" and favorites == 0:
             self._filter_hint.setText("Toque no coração de uma música para guardá-la aqui.")
+        elif self._tag_filter:
+            tag_name = next(
+                (item["name"] for item in self._tags if item["id"] == self._tag_filter),
+                "",
+            )
+            self._filter_hint.setText(f"Tag: {tag_name}" if tag_name else "")
         else:
             self._filter_hint.setText("")
 
@@ -1243,6 +1332,10 @@ class LibraryPage(QWidget):
     @property
     def search_field(self) -> QLineEdit:
         return self._search
+
+    @property
+    def tag_filter_combo(self) -> QComboBox:
+        return self._tag_combo
 
     @property
     def track_list(self) -> TrackListView:

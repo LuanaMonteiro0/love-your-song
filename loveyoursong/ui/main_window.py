@@ -232,6 +232,7 @@ class MainWindow(QMainWindow):
 
         self._show_library_page()
         self._sidebar.set_active_nav("library")
+        self._refresh_library_tags()
         self._refresh_sidebar()
 
         if autostart:
@@ -337,21 +338,28 @@ class MainWindow(QMainWindow):
             self._offer_restart_for_scale()
 
     # ------------------------------------------------------------------ tags
+    def _refresh_library_tags(self) -> None:
+        self._library_page.set_tags(self._store.tags)
+        self._library_page.set_track_tags(self._store.track_tags_map())
+
     def apply_tags(self, tags: list[dict]) -> None:
         self._store.replace_tags(tags)
         self._store.save()
+        self._refresh_library_tags()
 
     def create_tag(self, name: str) -> dict | None:
         tag = self._store.create_tag(name)
         if tag is None:
             return None
         self._store.save()
+        self._refresh_library_tags()
         return tag
 
     def delete_tag(self, tag_id: str) -> bool:
         if not self._store.delete_tag(tag_id):
             return False
         self._store.save()
+        self._refresh_library_tags()
         return True
 
     def set_track_tag(self, path: str | Path, tag_id: str, enabled: bool) -> bool:
@@ -360,6 +368,7 @@ class MainWindow(QMainWindow):
             return False
         active = self._store.set_track_tag(path, tag_id, enabled)
         self._store.save()
+        self._refresh_library_tags()
         track = self._lookup_track(path)
         title = track.title if track is not None else Path(path).stem
         if active:
@@ -567,6 +576,7 @@ class MainWindow(QMainWindow):
         self._library_page.set_tracks(self._tracks)
         self._library_page.set_favorite_keys(self._favorites)
         self._library_page.set_lrc_states(self._lrc_states)
+        self._refresh_library_tags()
         self._refresh_sidebar()
         self._apply_playing(self._playing)
         self._reconcile_current_with_library()
