@@ -323,15 +323,53 @@ class MainWindow(QMainWindow):
                 pass
         return self._store.appearance
 
-    def open_appearance_settings(self) -> None:
+    def open_appearance_settings(self, section: str | None = None) -> None:
         old_scale = int(self._store.appearance.get("ui_scale", 0) or 0)
-        dialog = AppearanceDialog(self, self._store.appearance)
+        dialog = AppearanceDialog(self, self._store.appearance, tags=self._store.tags)
+        if section:
+            dialog.select_section(section)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        self.apply_tags(dialog.tags())
         normalized = self.apply_appearance(dialog.settings())
         new_scale = int(normalized.get("ui_scale", 0) or 0)
         if new_scale != old_scale:
             self._offer_restart_for_scale()
+
+    # ------------------------------------------------------------------ tags
+    def apply_tags(self, tags: list[dict]) -> None:
+        self._store.replace_tags(tags)
+        self._store.save()
+
+    def create_tag(self, name: str) -> dict | None:
+        tag = self._store.create_tag(name)
+        if tag is None:
+            return None
+        self._store.save()
+        return tag
+
+    def delete_tag(self, tag_id: str) -> bool:
+        if not self._store.delete_tag(tag_id):
+            return False
+        self._store.save()
+        return True
+
+    def set_track_tag(self, path: str | Path, tag_id: str, enabled: bool) -> bool:
+        tag = self._store.get_tag(tag_id)
+        if tag is None:
+            return False
+        active = self._store.set_track_tag(path, tag_id, enabled)
+        self._store.save()
+        track = self._lookup_track(path)
+        title = track.title if track is not None else Path(path).stem
+        if active:
+            self._toast.show_message(f'Tag “{tag["name"]}” adicionada a “{title}”.', "success", 2200)
+        else:
+            self._toast.show_message(f'Tag “{tag["name"]}” removida de “{title}”.', "info", 2200)
+        return active
+
+    def toggle_track_tag(self, path: str | Path, tag_id: str) -> bool:
+        return self.set_track_tag(path, tag_id, not self._store.has_tag(path, tag_id))
 
     def _offer_restart_for_scale(self) -> None:
         box = QMessageBox(self)
@@ -1348,6 +1386,24 @@ class MainWindow(QMainWindow):
         )
         actions["new_playlist"] = new_action
 
+    def _fill_tags_menu(
+        self, menu: QMenu, actions: dict[str, object], track: Track
+    ) -> None:
+        tags = self._store.tags
+        if not tags:
+            empty_action = menu.addAction("Nenhuma tag criada")
+            empty_action.setEnabled(False)
+        else:
+            for tag in tags:
+                action = menu.addAction(tag["name"])
+                action.setCheckable(True)
+                action.setChecked(self._store.has_tag(track.path, tag["id"]))
+                actions[f"toggle_tag:{tag['id']}"] = action
+        menu.addSeparator()
+        actions["manage_tags"] = menu.addAction(
+            icons.icon("settings", theme.TEXT_SOFT, 14), "Gerenciar tags…"
+        )
+
     def _build_playlist_track_menu(
         self, track: Track, playlist: dict, *, index: int, count: int
     ) -> tuple[QMenu, dict[str, object]]:
@@ -1366,6 +1422,8 @@ class MainWindow(QMainWindow):
             ),
             "Remover das favoritas" if favorite else "Favoritar",
         )
+        tags_menu = menu.addMenu(icons.icon("tag", theme.TEXT_SOFT, 14), "Tags")
+        self._fill_tags_menu(tags_menu, actions, track)
         menu.addSeparator()
         actions["move_up"] = menu.addAction(
             icons.icon("chevron-up", theme.TEXT_SOFT if index > 0 else theme.FAINT, 14),
@@ -1509,6 +1567,10 @@ class MainWindow(QMainWindow):
             self.move_playlist_track(playlist_id, track.path, 1)
         elif key == "remove":
             self.remove_from_playlist(playlist_id, track.path)
+        elif key.startswith("toggle_tag:"):
+            self.toggle_track_tag(track.path, key.split(":", 1)[1])
+        elif key == "manage_tags":
+            self.open_appearance_settings(section="tags")
         elif key in ("associate", "disconnect", "open_location", "copy_location"):
             self._handle_track_context_choice(track, key)
 
@@ -2029,6 +2091,8 @@ class MainWindow(QMainWindow):
             icons.icon("playlist", theme.TEXT_SOFT, 14), "Adicionar à playlist"
         )
         self._fill_add_to_playlist_menu(playlist_menu, actions)
+        tags_menu = menu.addMenu(icons.icon("tag", theme.TEXT_SOFT, 14), "Tags")
+        self._fill_tags_menu(tags_menu, actions, track)
         menu.addSeparator()
         actions["associate"] = menu.addAction(icons.icon("link", theme.TEXT_SOFT, 14), "Associar letra .lrc…")
         if has_manual:
@@ -2054,6 +2118,12 @@ class MainWindow(QMainWindow):
         if key.startswith("add_to_playlist:"):
             playlist_id = key.split(":", 1)[1]
             self.add_to_playlist(playlist_id, track.path)
+            return
+        if key.startswith("toggle_tag:"):
+            self.toggle_track_tag(track.path, key.split(":", 1)[1])
+            return
+        if key == "manage_tags":
+            self.open_appearance_settings(section="tags")
             return
         if key == "new_playlist":
             name = self._prompt_playlist_name(
