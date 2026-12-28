@@ -324,6 +324,7 @@ def test_appearance_dialog_sections_live_preview_validation_and_reset(qapp) -> N
             "Interface",
             "Leitor de letras",
             "Menus",
+            "Tags",
         ]
 
         # Escala automática detecta a tela (offscreen normalmente 800x800 ou 1920x1080).

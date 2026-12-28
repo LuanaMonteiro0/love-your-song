@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import uuid
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
@@ -44,7 +45,8 @@ from ..core.appearance import (
     sanitize_appearance,
     suggest_ui_scale,
 )
-from . import theme
+from ..core.util import normalize_text
+from . import icons, theme
 from .window_fit import center_window_on_screen, fitted_size
 
 
@@ -423,11 +425,16 @@ class AppearancePreview(QWidget):
 
 
 class AppearanceDialog(QDialog):
-    """Janela de configuração de aparência com navegação, controles e prévia."""
+    """Janela de configuração de aparência e tags com navegação, controles e prévia."""
 
-    SECTION_KEYS = ("interface", "lyrics", "menus")
+    SECTION_KEYS = ("interface", "lyrics", "menus", "tags")
 
-    def __init__(self, parent: QWidget | None = None, settings: dict | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        settings: dict | None = None,
+        tags: list[dict] | None = None,
+    ) -> None:
         super().__init__(parent)
         self.setObjectName("appearanceDialog")
         self.setWindowTitle("Aparência e acessibilidade")
@@ -437,6 +444,11 @@ class AppearanceDialog(QDialog):
         self._loading = False
         self._current = sanitize_appearance(settings if settings is not None else theme.appearance())
         self._result = copy.deepcopy(self._current)
+        self._tags: list[dict] = [
+            {"id": str(item["id"]), "name": str(item["name"])}
+            for item in (tags or [])
+            if isinstance(item, dict) and item.get("id") and item.get("name")
+        ]
         self._color_fields: dict[str, ColorField] = {}
         self._sliders: dict[str, LabeledSlider] = {}
 
@@ -479,6 +491,7 @@ class AppearanceDialog(QDialog):
             ("Interface", "interface"),
             ("Leitor de letras", "lyrics"),
             ("Menus", "menus"),
+            ("Tags", "tags"),
         ):
             item = QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, key)
@@ -490,6 +503,7 @@ class AppearanceDialog(QDialog):
         self._stack.addWidget(self._build_interface_page())
         self._stack.addWidget(self._build_lyrics_page())
         self._stack.addWidget(self._build_menus_page())
+        self._stack.addWidget(self._build_tags_page())
         body.addWidget(self._stack, 1)
 
         preview_card = QFrame(self)
@@ -829,6 +843,144 @@ class AppearanceDialog(QDialog):
         layout.addWidget(colors_card)
         layout.addStretch(1)
         return self._scroll_page(content)
+
+    def _build_tags_page(self) -> QScrollArea:
+        content = QWidget(self)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 10, 6)
+        layout.setSpacing(14)
+        layout.addWidget(_section_label("TAGS DE MÚSICAS"))
+
+        create_card, create_layout = _card(content)
+        create_layout.addWidget(_label("Nova tag", size=13, weight=700, color=theme.TEXT))
+        create_layout.addWidget(
+            _label(
+                "Crie tags para organizar e filtrar suas músicas. "
+                "Depois de criadas, associe-as clicando com o botão direito em qualquer faixa.",
+                size=11.5,
+                color=theme.MUTED,
+            )
+        )
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 2, 0, 0)
+        row.setSpacing(8)
+        self._tag_input = QLineEdit(create_card)
+        self._tag_input.setObjectName("tagNameInput")
+        self._tag_input.setMaxLength(40)
+        self._tag_input.setPlaceholderText("Ex.: Relax, Treino, Viagem…")
+        self._tag_input.setFixedHeight(36)
+        self._tag_input.returnPressed.connect(self._on_add_tag_clicked)
+        row.addWidget(self._tag_input, 1)
+        self._add_tag_button = QPushButton("Criar tag", create_card)
+        self._add_tag_button.setObjectName("createTagButton")
+        self._add_tag_button.setProperty("variant", "primary")
+        self._add_tag_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._add_tag_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._add_tag_button.setFixedHeight(36)
+        self._add_tag_button.clicked.connect(self._on_add_tag_clicked)
+        row.addWidget(self._add_tag_button)
+        create_layout.addLayout(row)
+
+        self._tag_feedback = _label("", size=10.5, color=theme.DANGER)
+        self._tag_feedback.setVisible(False)
+        create_layout.addWidget(self._tag_feedback)
+        layout.addWidget(create_card)
+
+        list_card, list_layout = _card(content)
+        list_layout.addWidget(_label("Tags criadas", size=13, weight=700, color=theme.TEXT))
+        self._tags_list_host = QWidget(list_card)
+        self._tags_list_host.setStyleSheet("background: transparent;")
+        self._tags_list_layout = QVBoxLayout(self._tags_list_host)
+        self._tags_list_layout.setContentsMargins(0, 0, 0, 0)
+        self._tags_list_layout.setSpacing(6)
+        list_layout.addWidget(self._tags_list_host)
+        layout.addWidget(list_card)
+        layout.addStretch(1)
+        self._rebuild_tags_list()
+        return self._scroll_page(content)
+
+    def _rebuild_tags_list(self) -> None:
+        while self._tags_list_layout.count():
+            item = self._tags_list_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+        if not self._tags:
+            empty = _label(
+                "Nenhuma tag criada ainda. Use o campo acima para criar a primeira.",
+                size=11.5,
+                color=theme.FAINT,
+            )
+            self._tags_list_layout.addWidget(empty)
+            return
+        for tag in self._tags:
+            row_frame = QFrame(self._tags_list_host)
+            row_frame.setStyleSheet(
+                f"QFrame {{ background-color: rgba(11, 18, 32, 0.72);"
+                f" border: 1px solid {theme.BORDER}; border-radius: 10px; }}"
+            )
+            row_layout = QHBoxLayout(row_frame)
+            row_layout.setContentsMargins(12, 7, 8, 7)
+            row_layout.setSpacing(8)
+            icon_label = QLabel(row_frame)
+            icon_label.setPixmap(icons.pixmap("tag", theme.ACCENT, 14))
+            icon_label.setFixedSize(16, 16)
+            icon_label.setStyleSheet("border: none; background: transparent;")
+            row_layout.addWidget(icon_label)
+            name_label = QLabel(tag["name"], row_frame)
+            name_label.setFont(theme.fonts().ui_font(12, 600))
+            name_label.setStyleSheet(f"color: {theme.TEXT}; border: none; background: transparent;")
+            row_layout.addWidget(name_label, 1)
+            remove_button = QPushButton("Excluir", row_frame)
+            remove_button.setProperty("variant", "soft")
+            remove_button.setCursor(Qt.CursorShape.PointingHandCursor)
+            remove_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            remove_button.setFixedHeight(28)
+            remove_button.setToolTip(f"Excluir a tag “{tag['name']}”")
+            remove_button.clicked.connect(
+                lambda checked=False, tid=tag["id"]: self.remove_tag(tid)
+            )
+            row_layout.addWidget(remove_button)
+            self._tags_list_layout.addWidget(row_frame)
+
+    def _show_tag_feedback(self, message: str, *, error: bool = True) -> None:
+        self._tag_feedback.setStyleSheet(f"color: {theme.DANGER if error else theme.MINT_SOFT};")
+        self._tag_feedback.setText(message)
+        self._tag_feedback.setVisible(bool(message))
+
+    def _on_add_tag_clicked(self) -> None:
+        if self.add_tag(self._tag_input.text()) is not None:
+            self._tag_input.clear()
+            self._tag_input.setFocus()
+
+    def tags(self) -> list[dict]:
+        return copy.deepcopy(self._tags)
+
+    def add_tag(self, name: str) -> dict | None:
+        cleaned = " ".join(str(name).strip().split())[:40]
+        if not cleaned:
+            self._show_tag_feedback("Digite um nome para a tag.")
+            return None
+        key = normalize_text(cleaned)
+        if any(normalize_text(item["name"]) == key for item in self._tags):
+            self._show_tag_feedback("Já existe uma tag com esse nome.")
+            return None
+        tag = {"id": uuid.uuid4().hex, "name": cleaned}
+        self._tags.append(tag)
+        self._rebuild_tags_list()
+        self._show_tag_feedback(f"Tag “{cleaned}” adicionada. Clique em Aplicar para salvar.", error=False)
+        return copy.deepcopy(tag)
+
+    def remove_tag(self, tag_id: str) -> bool:
+        before = len(self._tags)
+        self._tags = [item for item in self._tags if item["id"] != tag_id]
+        if len(self._tags) == before:
+            return False
+        self._rebuild_tags_list()
+        self._show_tag_feedback("Tag removida. Clique em Aplicar para salvar.", error=False)
+        return True
 
     # -- estado ------------------------------------------------------------
     def settings(self) -> dict:
