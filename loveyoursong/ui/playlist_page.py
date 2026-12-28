@@ -42,6 +42,7 @@ class PlaylistEmptyState(QWidget):
         layout.addStretch(2)
 
         badge = QFrame(self)
+        self._badge = badge
         badge.setFixedSize(76, 76)
         badge.setStyleSheet(
             f"QFrame {{ background-color: {theme.SURFACE_SOFT}; border: 1px solid {theme.BORDER_STRONG};"
@@ -86,6 +87,12 @@ class PlaylistEmptyState(QWidget):
         layout.addStretch(3)
 
     def apply_appearance(self) -> None:
+        self._badge.setStyleSheet(
+            f"QFrame {{ background-color: {theme.SURFACE_SOFT}; border: 1px solid {theme.BORDER_STRONG};"
+            " border-radius: 38px; }"
+        )
+        self._title.setStyleSheet(f"color: {theme.TEXT};")
+        self._subtitle.setStyleSheet(f"color: {theme.MUTED};")
         self._icon_label.setPixmap(icons.pixmap("playlist", theme.ACCENT, 38))
         self._button.setIcon(icons.icon("plus", theme.ACCENT_INK, 16))
         self.update()
@@ -246,9 +253,15 @@ class PlaylistPage(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         width, height = float(self.width()), float(self.height())
         base = QLinearGradient(0, 0, width, height)
-        base.setColorAt(0.0, QColor("#0C1526"))
-        base.setColorAt(0.5, QColor("#0A111E"))
-        base.setColorAt(1.0, QColor("#070C15"))
+        if theme.BG == "#090E19":
+            base.setColorAt(0.0, QColor("#0C1526"))
+            base.setColorAt(0.5, QColor("#0A111E"))
+            base.setColorAt(1.0, QColor("#070C15"))
+        else:
+            bg = QColor(theme.BG)
+            base.setColorAt(0.0, bg.lighter(115))
+            base.setColorAt(0.5, bg)
+            base.setColorAt(1.0, QColor(theme.BG_DEEP))
         painter.fillRect(self.rect(), base)
         glow = QRadialGradient(QPointF(width * 0.88, height * 0.02), width * 0.52)
         glow.setColorAt(0.0, QColor(125, 183, 255, 18))
@@ -326,6 +339,9 @@ class PlaylistPage(QWidget):
         self._list.scrollToTop()
 
     def apply_appearance(self) -> None:
+        self._title.setStyleSheet(f"color: {theme.TEXT};")
+        self._subtitle.setStyleSheet(f"color: {theme.MUTED};")
+        self._add_button.setIcon(icons.icon("plus", theme.TEXT_SOFT, 15))
         self._play_all_button.setIcon(icons.icon("play", theme.ACCENT_INK, 14))
         self._empty.apply_appearance()
         self._list.refresh()

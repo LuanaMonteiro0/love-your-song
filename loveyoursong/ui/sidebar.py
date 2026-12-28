@@ -360,9 +360,11 @@ class Sidebar(QWidget):
 
         # -- dica + versão --------------------------------------------------
         tip = QFrame(self)
+        self._tip_card = tip
         tip.setObjectName("tipCard")
         tip.setStyleSheet(
-            "QFrame#tipCard { background-color: rgba(16, 27, 46, 0.92); border: 1px solid #1E2F4A; border-radius: 14px; }"
+            f"QFrame#tipCard {{ background-color: {theme.hex_to_rgba(theme.SURFACE, 0.92)};"
+            f" border: 1px solid {theme.BORDER}; border-radius: 14px; }}"
         )
         tip_layout = QHBoxLayout(tip)
         tip_layout.setContentsMargins(12, 10, 12, 11)
@@ -374,10 +376,11 @@ class Sidebar(QWidget):
         tip_icon.setAlignment(Qt.AlignmentFlag.AlignTop)
         tip_layout.addWidget(tip_icon, 0, Qt.AlignmentFlag.AlignTop)
         tip_text = QLabel(
-            '<span style="color: #D8E0EE; font-weight: 700;">Dica</span><br>'
+            f'<span style="color: {theme.TEXT_SOFT}; font-weight: 700;">Dica</span><br>'
             "Arraste um arquivo <b>.lrc</b> para a janela para associar à música atual.",
             tip,
         )
+        self._tip_text = tip_text
         tip_text.setWordWrap(True)
         tip_text.setFont(theme.fonts().ui_font(11, 400))
         tip_text.setStyleSheet(f"color: {theme.MUTED};")
@@ -386,6 +389,7 @@ class Sidebar(QWidget):
         layout.addSpacing(9)
 
         version = QLabel(f"Love Your Song {__version__}  ·  100% offline", self)
+        self._version_label = version
         version.setFont(theme.fonts().ui_font(10, 500))
         version.setStyleSheet(f"color: {theme.FAINT};")
         version.setAlignment(Qt.AlignmentFlag.AlignHCenter)
@@ -400,9 +404,19 @@ class Sidebar(QWidget):
         return self._settings_button
 
     def apply_appearance(self) -> None:
-        """Atualiza cores derivadas do acento sem recriar a barra lateral."""
+        """Atualiza cores derivadas do tema e acento sem recriar a barra lateral."""
         self._brand_name.setText(f'Love Your <span style="color: {theme.ACCENT};">Song</span>')
+        self._tip_card.setStyleSheet(
+            f"QFrame#tipCard {{ background-color: {theme.hex_to_rgba(theme.SURFACE, 0.92)};"
+            f" border: 1px solid {theme.BORDER}; border-radius: 14px; }}"
+        )
         self._tip_icon.setPixmap(icons.pixmap("sparkle", theme.ACCENT, 15))
+        self._tip_text.setText(
+            f'<span style="color: {theme.TEXT_SOFT}; font-weight: 700;">Dica</span><br>'
+            "Arraste um arquivo <b>.lrc</b> para a janela para associar à música atual."
+        )
+        self._tip_text.setStyleSheet(f"color: {theme.MUTED};")
+        self._version_label.setStyleSheet(f"color: {theme.FAINT};")
         for button in (
             *self._nav_buttons.values(),
             *self._folder_buttons,
@@ -543,11 +557,17 @@ class Sidebar(QWidget):
         painter = QPainter(self)
         rect = QRectF(self.rect())
         gradient = QLinearGradient(0, 0, 0, self.height())
-        gradient.setColorAt(0.0, QColor("#0D1526"))
-        gradient.setColorAt(0.55, QColor("#0B1220"))
-        gradient.setColorAt(1.0, QColor("#080E19"))
+        if theme.SIDEBAR == "#0B1220":
+            gradient.setColorAt(0.0, QColor("#0D1526"))
+            gradient.setColorAt(0.55, QColor("#0B1220"))
+            gradient.setColorAt(1.0, QColor("#080E19"))
+        else:
+            base = QColor(theme.SIDEBAR)
+            gradient.setColorAt(0.0, base.lighter(108))
+            gradient.setColorAt(0.55, base)
+            gradient.setColorAt(1.0, base.darker(112))
         painter.fillRect(rect, gradient)
-        painter.setPen(QPen(QColor(23, 35, 58, 255), 1.0))
+        painter.setPen(QPen(QColor(theme.BORDER), 1.0))
         painter.drawLine(self.width() - 1, 0, self.width() - 1, self.height())
 
         # Brilho quente bem discreto atrás da marca.

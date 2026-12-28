@@ -116,7 +116,8 @@ class MainWindow(QMainWindow):
 
         root = QWidget(self)
         root.setObjectName("appRoot")
-        root.setStyleSheet("QWidget#appRoot { background-color: #090E19; }")
+        self._root = root
+        root.setStyleSheet(f"QWidget#appRoot {{ background-color: {theme.BG}; }}")
         self.setCentralWidget(root)
         root_layout = QHBoxLayout(root)
         root_layout.setContentsMargins(0, 0, 0, 0)
@@ -134,7 +135,7 @@ class MainWindow(QMainWindow):
 
         self._stack = QStackedWidget(right)
         self._stack.setObjectName("pageStack")
-        self._stack.setStyleSheet("QStackedWidget#pageStack { background-color: #090E19; border: none; }")
+        self._stack.setStyleSheet(f"QStackedWidget#pageStack {{ background-color: {theme.BG}; border: none; }}")
         self._now_page = NowPlayingPage(self._provider, self._stack)
         self._library_page = LibraryPage(self._provider, self._stack)
         self._playlist_page = PlaylistPage(self._provider, self._stack)
@@ -311,6 +312,8 @@ class MainWindow(QMainWindow):
         self._store.set_appearance(normalized)
         if persist:
             self._save_now()
+        self._root.setStyleSheet(f"QWidget#appRoot {{ background-color: {theme.BG}; }}")
+        self._stack.setStyleSheet(f"QStackedWidget#pageStack {{ background-color: {theme.BG}; border: none; }}")
         self._now_page.apply_appearance(normalized)
         self._library_page.apply_appearance()
         self._playlist_page.apply_appearance()

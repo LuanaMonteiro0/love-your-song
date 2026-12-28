@@ -213,6 +213,8 @@ class PlayerBar(QWidget):
 
     # -- atualização de estado --------------------------------------------
     def apply_appearance(self) -> None:
+        self._title.set_color(theme.TEXT)
+        self._artist.set_color(theme.MUTED)
         self._update_volume_icon()
         self.update()
 
@@ -383,10 +385,17 @@ class PlayerBar(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         rect = QRectF(self.rect())
         gradient = QLinearGradient(0, 0, 0, self.height())
-        gradient.setColorAt(0.0, QColor("#0D1627"))
-        gradient.setColorAt(1.0, QColor("#0A111F"))
+        if theme.SIDEBAR == "#0B1220":
+            gradient.setColorAt(0.0, QColor("#0D1627"))
+            gradient.setColorAt(1.0, QColor("#0A111F"))
+        else:
+            base = QColor(theme.SIDEBAR)
+            gradient.setColorAt(0.0, base.lighter(108))
+            gradient.setColorAt(1.0, base.darker(108))
         painter.fillRect(rect, gradient)
-        painter.setPen(QPen(QColor(31, 46, 70, 230), 1.0))
+        border = QColor(theme.BORDER)
+        border.setAlpha(230)
+        painter.setPen(QPen(border, 1.0))
         painter.drawLine(0, 0, self.width(), 0)
         # Fio de destaque bem discreto no topo, só na área central.
         line = QLinearGradient(0, 0, self.width(), 0)

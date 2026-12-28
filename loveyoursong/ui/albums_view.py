@@ -518,6 +518,10 @@ class AlbumDetailView(QWidget):
         self._list.refresh()
 
     def apply_appearance(self) -> None:
+        self._overline.setStyleSheet(f"color: {theme.ACCENT};")
+        self._title_label.setStyleSheet(f"color: {theme.TEXT};")
+        self._artist_label.setStyleSheet(f"color: {theme.MUTED};")
+        self._meta_label.setStyleSheet(f"color: {theme.FAINT};")
         self._play_button.setIcon(icons.icon("play", theme.ACCENT_INK, 14))
         self._list.refresh()
         self.update()

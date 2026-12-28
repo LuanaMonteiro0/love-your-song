@@ -645,6 +645,9 @@ class LibraryEmptyState(QWidget):
         layout.addStretch(3)
 
     def apply_appearance(self) -> None:
+        self._title.setStyleSheet(f"color: {theme.TEXT};")
+        self._subtitle.setStyleSheet(f"color: {theme.MUTED};")
+        self._hint.setStyleSheet(f"color: {theme.FAINT};")
         self._button.setIcon(icons.icon("folder-plus", theme.ACCENT_INK, 16))
         self.update()
 
@@ -933,13 +936,20 @@ class LibraryPage(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         width, height = float(self.width()), float(self.height())
         base = QLinearGradient(0, 0, width, height)
-        base.setColorAt(0.0, QColor("#0C1526"))
-        base.setColorAt(0.5, QColor("#0A111E"))
-        base.setColorAt(1.0, QColor("#070C15"))
+        if theme.BG == "#090E19":
+            base.setColorAt(0.0, QColor("#0C1526"))
+            base.setColorAt(0.5, QColor("#0A111E"))
+            base.setColorAt(1.0, QColor("#070C15"))
+        else:
+            bg = QColor(theme.BG)
+            base.setColorAt(0.0, bg.lighter(115))
+            base.setColorAt(0.5, bg)
+            base.setColorAt(1.0, QColor(theme.BG_DEEP))
         painter.fillRect(QRectF(0, 0, width, height), base)
+        accent = QColor(theme.ACCENT)
         glow = QRadialGradient(QPointF(width * 0.88, height * 0.02), width * 0.52)
-        glow.setColorAt(0.0, QColor(255, 170, 80, 20))
-        glow.setColorAt(1.0, QColor(255, 170, 80, 0))
+        glow.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 20))
+        glow.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 0))
         painter.fillRect(QRectF(0, 0, width, height), glow)
         painter.end()
 
@@ -1230,7 +1240,11 @@ class LibraryPage(QWidget):
         self._search.selectAll()
 
     def apply_appearance(self) -> None:
+        self._title.setStyleSheet(f"color: {theme.TEXT};")
+        self._subtitle.setStyleSheet(f"color: {theme.MUTED};")
+        self._filter_hint.setStyleSheet(f"color: {theme.FAINT};")
         self._add_button.setIcon(icons.icon("folder-plus", theme.ACCENT_INK, 15))
+        self._folder_chip.setIcon(icons.icon("folder", theme.MINT_SOFT, 13))
         self._empty.apply_appearance()
         self._album_detail.apply_appearance()
         self._rebuild_tag_combo()

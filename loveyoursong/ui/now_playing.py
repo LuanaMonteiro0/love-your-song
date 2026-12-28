@@ -543,6 +543,7 @@ class NowPlayingPage(QWidget):
             " border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 24px; }"
         )
         self._artist_label.set_color(theme.ACCENT_HOVER)
+        self._title_label.setStyleSheet(f"color: {theme.TEXT};")
         self._tags_button.setIcon(icons.icon("tag", theme.TEXT_SOFT, 13))
         self._rebuild_tag_pills()
         self._empty_track.apply_appearance()
