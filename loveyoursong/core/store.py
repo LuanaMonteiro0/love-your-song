@@ -24,6 +24,8 @@ DEFAULTS: dict = {
     "version": 1,
     "folders": [],
     "playlists": [],
+    "tags": [],
+    "track_tags": {},
     "lrc_map": {},
     "favorites": [],
     "lyrics_offsets": {},
@@ -96,6 +98,9 @@ class Store:
 
         self.data["folders"] = [str(folder) for folder in self.data["folders"] if isinstance(folder, str)]
         self.data["playlists"] = self._clean_playlists(self.data["playlists"])
+        self.data["tags"] = self._clean_tags(self.data["tags"])
+        valid_tag_ids = {item["id"] for item in self.data["tags"]}
+        self.data["track_tags"] = self._clean_track_tags(self.data["track_tags"], valid_tag_ids)
         self.data["favorites"] = [str(item) for item in self.data["favorites"] if isinstance(item, str)]
         self.data["lrc_map"] = {
             str(key): str(value) for key, value in self.data["lrc_map"].items() if isinstance(value, str) and value
@@ -306,6 +311,150 @@ class Store:
         track = playlist["tracks"].pop(index)
         playlist["tracks"].insert(target, track)
         return True
+
+    # -- tags --------------------------------------------------------------
+    @staticmethod
+    def _clean_tag_name(name: object) -> str:
+        if not isinstance(name, str):
+            return ""
+        cleaned = " ".join(name.strip().split())
+        return cleaned[:40]
+
+    @staticmethod
+    def _clean_tags(raw: object) -> list[dict]:
+        if not isinstance(raw, list):
+            return []
+        tags: list[dict] = []
+        seen_ids: set[str] = set()
+        seen_names: set[str] = set()
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            tag_id = item.get("id")
+            name = Store._clean_tag_name(item.get("name"))
+            if not isinstance(tag_id, str) or not tag_id or tag_id in seen_ids or not name:
+                continue
+            name_key = normalize_text(name)
+            if not name_key or name_key in seen_names:
+                continue
+            tags.append({"id": tag_id, "name": name})
+            seen_ids.add(tag_id)
+            seen_names.add(name_key)
+        return tags
+
+    @staticmethod
+    def _clean_track_tags(raw: object, valid_tag_ids: set[str]) -> dict[str, list[str]]:
+        if not isinstance(raw, dict) or not valid_tag_ids:
+            return {}
+        result: dict[str, list[str]] = {}
+        for raw_key, raw_ids in raw.items():
+            if not isinstance(raw_key, str) or not raw_key.strip() or not isinstance(raw_ids, list):
+                continue
+            key = normalize_key(raw_key)
+            cleaned_ids: list[str] = []
+            seen: set[str] = set()
+            for tag_id in raw_ids:
+                if not isinstance(tag_id, str) or tag_id not in valid_tag_ids or tag_id in seen:
+                    continue
+                seen.add(tag_id)
+                cleaned_ids.append(tag_id)
+            if cleaned_ids:
+                existing = result.get(key, [])
+                for tag_id in cleaned_ids:
+                    if tag_id not in existing:
+                        existing.append(tag_id)
+                result[key] = existing
+        return result
+
+    @property
+    def tags(self) -> list[dict]:
+        return copy.deepcopy(self.data["tags"])
+
+    def find_tag(self, tag_id: str) -> dict | None:
+        for tag in self.data["tags"]:
+            if tag["id"] == tag_id:
+                return tag
+        return None
+
+    def get_tag(self, tag_id: str) -> dict | None:
+        tag = self.find_tag(tag_id)
+        return copy.deepcopy(tag) if tag is not None else None
+
+    def tag_name_exists(self, name: str, *, ignore_id: str = "") -> bool:
+        key = normalize_text(self._clean_tag_name(name))
+        if not key:
+            return False
+        return any(
+            normalize_text(item["name"]) == key
+            for item in self.data["tags"]
+            if item["id"] != ignore_id
+        )
+
+    def create_tag(self, name: str) -> dict | None:
+        cleaned = self._clean_tag_name(name)
+        if not cleaned or self.tag_name_exists(cleaned):
+            return None
+        tag = {"id": uuid.uuid4().hex, "name": cleaned}
+        self.data["tags"].append(tag)
+        return copy.deepcopy(tag)
+
+    def rename_tag(self, tag_id: str, name: str) -> bool:
+        tag = self.find_tag(tag_id)
+        cleaned = self._clean_tag_name(name)
+        if tag is None or not cleaned or self.tag_name_exists(cleaned, ignore_id=tag_id):
+            return False
+        tag["name"] = cleaned
+        return True
+
+    def delete_tag(self, tag_id: str) -> bool:
+        before = len(self.data["tags"])
+        self.data["tags"] = [item for item in self.data["tags"] if item["id"] != tag_id]
+        if len(self.data["tags"]) == before:
+            return False
+        cleaned: dict[str, list[str]] = {}
+        for key, ids in self.data["track_tags"].items():
+            kept = [item for item in ids if item != tag_id]
+            if kept:
+                cleaned[key] = kept
+        self.data["track_tags"] = cleaned
+        return True
+
+    def replace_tags(self, tags: list[dict]) -> None:
+        """Atualiza a lista completa de tags e limpa associações de tags removidas."""
+        cleaned = self._clean_tags(tags)
+        self.data["tags"] = cleaned
+        valid_ids = {item["id"] for item in cleaned}
+        self.data["track_tags"] = self._clean_track_tags(self.data["track_tags"], valid_ids)
+
+    def tags_for(self, audio_path: str | Path) -> list[str]:
+        return list(self.data["track_tags"].get(normalize_key(audio_path), ()))
+
+    def track_tags_map(self) -> dict[str, set[str]]:
+        return {key: set(ids) for key, ids in self.data["track_tags"].items() if ids}
+
+    def has_tag(self, audio_path: str | Path, tag_id: str) -> bool:
+        return tag_id in self.data["track_tags"].get(normalize_key(audio_path), ())
+
+    def set_track_tag(self, audio_path: str | Path, tag_id: str, enabled: bool) -> bool:
+        if self.find_tag(tag_id) is None:
+            return False
+        key = normalize_key(audio_path)
+        current = list(self.data["track_tags"].get(key, ()))
+        if enabled:
+            if tag_id not in current:
+                current.append(tag_id)
+                self.data["track_tags"][key] = current
+            return True
+        if tag_id in current:
+            current.remove(tag_id)
+            if current:
+                self.data["track_tags"][key] = current
+            else:
+                self.data["track_tags"].pop(key, None)
+        return False
+
+    def toggle_track_tag(self, audio_path: str | Path, tag_id: str) -> bool:
+        return self.set_track_tag(audio_path, tag_id, not self.has_tag(audio_path, tag_id))
 
     # -- letras ------------------------------------------------------------
     @property

@@ -194,3 +194,83 @@ def test_playlists_load_sanitizes_corrupt_entries(tmp_path: Path) -> None:
         {"id": "p1", "name": "Boa", "tracks": [str(audio.resolve())]},
         {"id": "p3", "name": "Sem trilhas", "tracks": []},
     ]
+
+
+def test_tags_crud_associations_and_persistence(tmp_path: Path) -> None:
+    path = tmp_path / "store.json"
+    store = Store(path)
+    assert store.tags == []
+    assert store.create_tag("   ") is None
+    chill = store.create_tag("  Chill   Vibes ")
+    assert chill is not None and chill["name"] == "Chill Vibes"
+    assert store.create_tag("chill vibes") is None  # ignora caixa/espaço
+    assert store.create_tag("CHILL VIBES") is None
+    rock = store.create_tag("Rock")
+    assert rock is not None
+    assert len(store.tags) == 2
+
+    a = tmp_path / "a.mp3"
+    b = tmp_path / "b.mp3"
+    a.write_bytes(b"")
+    b.write_bytes(b"")
+
+    assert store.set_track_tag(a, chill["id"], True) is True
+    assert store.set_track_tag(a, chill["id"], True) is True  # idempotente
+    assert store.set_track_tag(a, rock["id"], True) is True
+    assert store.set_track_tag(b, chill["id"], True) is True
+    assert store.set_track_tag(a, "nao-existe", True) is False
+    assert store.has_tag(a, chill["id"]) is True
+    assert store.has_tag(a, rock["id"]) is True
+    assert store.has_tag(b, rock["id"]) is False
+    assert store.tags_for(a) == [chill["id"], rock["id"]]
+    assert store.toggle_track_tag(a, rock["id"]) is False
+    assert store.has_tag(a, rock["id"]) is False
+
+    assert store.rename_tag(chill["id"], "  ") is False
+    assert store.rename_tag(chill["id"], "Rock") is False
+    assert store.rename_tag(chill["id"], "Relax") is True
+    assert store.save() is True
+
+    loaded = Store(path)
+    assert loaded.tags == [
+        {"id": chill["id"], "name": "Relax"},
+        {"id": rock["id"], "name": "Rock"},
+    ]
+    assert loaded.has_tag(a, chill["id"]) is True
+    assert loaded.has_tag(b, chill["id"]) is True
+    assert loaded.track_tags_map()[normalize_key(a)] == {chill["id"]}
+
+    assert loaded.delete_tag(chill["id"]) is True
+    assert loaded.delete_tag(chill["id"]) is False
+    assert loaded.tags_for(a) == []
+    assert loaded.tags_for(b) == []
+    assert loaded.track_tags_map() == {}
+
+
+def test_tags_load_sanitizes_corrupt_entries(tmp_path: Path) -> None:
+    path = tmp_path / "store.json"
+    audio = tmp_path / "a.mp3"
+    key = normalize_key(audio)
+    path.write_text(
+        json.dumps(
+            {
+                "tags": [
+                    "lixo",
+                    {"id": "", "name": "Sem id"},
+                    {"id": "t1", "name": "  Favoritos  "},
+                    {"id": "t2", "name": "favoritos"},
+                    {"id": "t3", "name": "   "},
+                    {"id": "t1", "name": "Duplicado"},
+                ],
+                "track_tags": {
+                    key: ["t1", "t1", "invalida", 42],
+                    "": ["t1"],
+                    str(tmp_path / "b.mp3"): "nao-lista",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = Store(path)
+    assert store.tags == [{"id": "t1", "name": "Favoritos"}]
+    assert store.tags_for(audio) == ["t1"]
