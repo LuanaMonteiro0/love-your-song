@@ -19,7 +19,10 @@ class AudioPlayer(QObject):
         super().__init__(parent)
         self._player = QMediaPlayer(self)
         self._output = QAudioOutput(self)
-        self._output.setVolume(max(0.0, min(1.0, volume / 100.0)))
+        self._user_volume = max(0, min(100, int(volume)))
+        self._gain_multiplier = 1.0
+        self._fade_multiplier = 1.0
+        self._apply_effective_volume()
         self._player.setAudioOutput(self._output)
         self._has_media = False
         self._shutting_down = False
@@ -85,11 +88,31 @@ class AudioPlayer(QObject):
     def skip(self, delta_ms: int) -> None:
         self.seek(self.position() + int(delta_ms))
 
+    def _apply_effective_volume(self) -> None:
+        effective = (self._user_volume / 100.0) * self._gain_multiplier * self._fade_multiplier
+        self._output.setVolume(max(0.0, min(1.0, effective)))
+
     def set_volume(self, percent: int) -> None:
-        self._output.setVolume(max(0.0, min(1.0, int(percent) / 100.0)))
+        self._user_volume = max(0, min(100, int(percent)))
+        self._apply_effective_volume()
 
     def volume(self) -> int:
-        return int(round(self._output.volume() * 100))
+        return self._user_volume
+
+    def set_gain_multiplier(self, factor: float) -> None:
+        self._gain_multiplier = max(0.05, min(1.0, float(factor)))
+        self._apply_effective_volume()
+
+    def set_fade_multiplier(self, factor: float) -> None:
+        self._fade_multiplier = max(0.0, min(1.0, float(factor)))
+        self._apply_effective_volume()
+
+    def set_playback_rate(self, rate: float) -> None:
+        clamped = max(0.5, min(2.0, float(rate)))
+        self._player.setPlaybackRate(clamped)
+
+    def playback_rate(self) -> float:
+        return float(self._player.playbackRate())
 
     # -- estado ------------------------------------------------------------
     def position(self) -> int:
